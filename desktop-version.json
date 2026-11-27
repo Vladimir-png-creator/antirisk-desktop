@@ -1,0 +1,19 @@
+﻿{
+  "desktopVersion": "3.1.0",
+  "files": [
+    "launcher.ps1",
+    "check.ps1",
+    "core.ps1",
+    "requisites.ps1",
+    "resolve.ps1",
+    "cache.ps1",
+    "sources_auto.ps1",
+    "fedresurs.ps1",
+    "fns_registry.ps1",
+    "sources_manual.ps1",
+    "engine.ps1",
+    "report.ps1",
+    "pdf.ps1"
+  ],
+  "baseUrl": "https://raw.githubusercontent.com/Vladimir-png-creator/antirisk-desktop/main/desktop-update/"
+}
