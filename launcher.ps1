@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.2.0'
+$ScriptVersion = '3.2.1'
 
 # ---------------------------------------------------------------- модули
 
@@ -383,7 +383,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .wrap{max-width:960px;margin:0 auto 60px;padding:0 20px}
 
 /* ---------- шапка (по левому краю) ---------- */
-.header{max-width:600px;margin:0 auto;padding:40px 20px 24px;text-align:left}
+.header{max-width:960px;margin:0 auto;padding:40px 20px 24px;text-align:left}
 .logo{display:flex;align-items:center;gap:20px}
 .logo .icon{width:104px;height:116px;display:block;flex:none}
 .brand{display:flex;flex-direction:column;justify-content:center}
@@ -1590,3 +1590,4 @@ while ($true) {
 if ($listener -ne $null) { try { $listener.Stop() } catch { } }
 Write-Host ''
 Write-Host '   Форма закрыта.' -ForegroundColor DarkGray
+
