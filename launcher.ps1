@@ -38,7 +38,7 @@ param(
     [int]$TimeoutSec = 90,
     [switch]$Update,
     [string]$UpdateSource = '',
-    [string]$UpdateUrl = 'https://raw.githubusercontent.com/Vladimir-png-creator/antirisk-desktop/main/desktop-version.json',
+    [string]$UpdateUrl = 'https://api.github.com/repos/Vladimir-png-creator/antirisk-desktop/releases/latest',
     [switch]$NoUpdateCheck,
     [switch]$NoCache,
     [switch]$DumpFssp
@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.1.0'
+$ScriptVersion = '3.2.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -193,27 +193,39 @@ function Restart-Launcher {
     try { Start-Process -FilePath $exe -ArgumentList $argList | Out-Null; return $true } catch { return $false }
 }
 
-# ---------------------------------------------------------------- обновление через GitHub
+# ---------------------------------------------------------------- обновление через GitHub Release + тег
 
-function Get-RemoteVersionJson {
-    <# Скачивает desktop-version.json и возвращает { Ok, Version, Files, BaseUrl }.
+function Get-UnescapedTagRef {
+    <# Возвращает ссылку на тег, экранированную для URL (точка - это допустима, но для надёжности
+       заменяем её: в api.github.com путь тега допускает точку, оставляем как есть). #>
+    param([string]$Tag)
+    return $Tag
+}
+
+function Get-GithubReleaseInfo {
+    <# Опрашивает https://api.github.com/repos/.../releases/latest и возвращает
+       { Ok, Version, Tag, Files, Error }.
+       Version = tag_name без ведущей буквы 'v' (v3.1.0 -> 3.1.0).
+       Files = список имён 13 модулей, которые лежат в корне тега.
        Тихий вызов: сеть недоступна - Ok=false, программу не роняет. #>
     param([string]$Url)
-    $out = [pscustomobject]@{ Ok = $false; Version = ''; Files = @(); BaseUrl = ''; Error = 'не настроен' }
+    $out = [pscustomobject]@{ Ok = $false; Version = ''; Tag = ''; Files = @(); Error = 'не настроен' }
     if ([string]::IsNullOrWhiteSpace($Url)) { return $out }
     if (-not (Get-Command Invoke-HttpGet -ErrorAction SilentlyContinue)) { return $out }
     try {
         $r = Invoke-HttpGet -Url $Url -TimeoutSec 15
         if (-not $r.Ok) { $out.Error = $r.Error; return $out }
         $out.Ok = $true
-        try { $j = $r.Text | ConvertFrom-Json } catch { $out.Ok = $false; $out.Error = 'некорректный JSON'; return $out }
-        $out.Version = [string]$j.desktopVersion
-        $base = [string]$j.baseUrl
-        if ([string]::IsNullOrWhiteSpace($base)) { $base = $Url.Substring(0, $Url.LastIndexOf('/') + 1) }
-        $out.BaseUrl = $base.TrimEnd('/') + '/'
-        $files = @()
-        foreach ($f in @($j.files)) { $files += [string]$f }
-        $out.Files = $files
+        try { $j = $r.Text | ConvertFrom-Json } catch { $out.Ok = $false; $out.Error = 'некорректный JSON ответа GitHub'; return $out }
+        $tag = [string]$j.tag_name
+        if ([string]::IsNullOrWhiteSpace($tag)) {
+            $out.Ok = $false; $out.Error = 'в ответе нет tag_name'; return $out
+        }
+        $out.Tag = $tag
+        $ver = $tag
+        if ($ver -match '^v(?<num>[0-9])') { $ver = $ver.Substring(1) }
+        $out.Version = $ver
+        $out.Files = @('launcher.ps1','check.ps1','core.ps1','requisites.ps1','resolve.ps1','cache.ps1','sources_auto.ps1','fedresurs.ps1','fns_registry.ps1','sources_manual.ps1','engine.ps1','report.ps1','pdf.ps1')
         $out.Error = ''
     } catch {
         $out.Ok = $false; $out.Error = $_.Exception.Message
@@ -224,7 +236,7 @@ function Get-RemoteVersionJson {
 function Test-RemoteUpdateAvailable {
     <# Только проверка на старте: есть ли новая версия. Возвращает $true, если сервер новее. #>
     param([string]$Url)
-    $info = Get-RemoteVersionJson -Url $Url
+    $info = Get-GithubReleaseInfo -Url $Url
     if (-not $info.Ok -or [string]::IsNullOrWhiteSpace($info.Version)) { return $false }
     $c = $null; $r = $null
     try { $c = [version]$ScriptVersion } catch { }
@@ -232,18 +244,28 @@ function Test-RemoteUpdateAvailable {
     return ($c -ne $null -and $r -ne $null -and $r -gt $c)
 }
 
+function Get-RawTagUrl {
+    <# Собирает raw-URL файла по тегу: https://raw.githubusercontent.com/<repo>/<tag>/<file>.
+       Извлекает 'repos/owner/repo' из API-URL релиза. #>
+    param([string]$ApiUrl, [string]$Tag, [string]$FileName)
+    $m = [regex]::Match($ApiUrl, 'repos/(?<repo>[^/]+/[^/]+)/')
+    if (-not $m.Success) { return $null }
+    return 'https://raw.githubusercontent.com/' + $m.Groups['repo'].Value + '/' + $Tag + '/' + $FileName
+}
+
 function Invoke-GithubUpdate {
-    <# Сетевой механизм обновления: по desktop-version.json скачивает все файлы
-       из files по baseUrl, делает резервные .bak и заменяет рабочие версии.
+    <# Сетевой механизм обновления через GitHub Release + git-тег, пофайлово.
+       Версия берётся из tag_name релиза latest. Файлы качаются по raw-URL с тегом
+       из корня репозитория, делаются резервные .bak и выкобываются рабочие версии.
        Каждый файл проверяется на синтаксис до замены. #>
     param([string]$Url)
-    $info = Get-RemoteVersionJson -Url $Url
+    $info = Get-GithubReleaseInfo -Url $Url
     if (-not $info.Ok) {
-        Write-Host ('  Не удалось получить desktop-version.json: ' + $info.Error) -ForegroundColor Yellow
+        Write-Host ('  Не удалось получить релиз GitHub: ' + $info.Error) -ForegroundColor Yellow
         return $false
     }
     Write-Host ''
-    Write-Host ('  Серверная версия: ' + $info.Version + ', файлов в обновлении: ' + $info.Files.Count) -ForegroundColor DarkGray
+    Write-Host ('  Релиз: ' + $info.Tag + ' (версия ' + $info.Version + '), файлов: ' + $info.Files.Count) -ForegroundColor DarkGray
 
     $c = $null; $r = $null
     try { $c = [version]$ScriptVersion } catch { }
@@ -254,16 +276,20 @@ function Invoke-GithubUpdate {
     }
 
     if ($info.Files.Count -eq 0) {
-        Write-Host '  В desktop-version.json нет списка файлов для обновления.' -ForegroundColor Yellow
+        Write-Host '  В релизе нет списка файлов для обновления.' -ForegroundColor Yellow
         return $false
     }
 
     $downloaded = @(); $failed = @()
-    foreach ($f in $info.Files) {
-        if ([string]::IsNullOrWhiteSpace($f)) { continue }
-        $name = [System.IO.Path]::GetFileName($f)
+    foreach ($name in $info.Files) {
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
         $target = Join-Path $root $name
-        $remoteUrl = $info.BaseUrl + $name
+        $remoteUrl = Get-RawTagUrl -ApiUrl $Url -Tag $info.Tag -FileName $name
+        if ([string]::IsNullOrWhiteSpace($remoteUrl)) {
+            Write-Host ('  Не удалось собрать URL для ' + $name) -ForegroundColor Yellow
+            $failed += $name
+            continue
+        }
         Write-Host ('  Скачиваю: ' + $name) -ForegroundColor DarkGray
         $rq = Invoke-HttpGet -Url $remoteUrl -TimeoutSec 30
         if (-not $rq.Ok) {
@@ -386,6 +412,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .btn-primary:disabled{background:#7d93af;cursor:default}
 .disclaimer{margin-top:24px;font-size:12px;color:#666666;line-height:1.5}
 .disclaimer p{margin:4px 0}
+.update-float{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:14px}
+.update-btn{background:#EAF3F9;color:var(--brand-dark);border:1px solid #C2DBEF;padding:8px 14px;font-size:12px;font-weight:700;letter-spacing:.03em;border-radius:8px;cursor:pointer;font-family:inherit;transition:.15s}
+.update-btn:hover{background:#D8E9F7}
+.update-btn:disabled{opacity:.6;cursor:default}
+.update-msg{font-size:12px;color:var(--muted);text-align:right;min-height:16px}
+.update-msg.ok{color:var(--ok)} .update-msg.warn{color:#C77700} .update-msg.err{color:var(--bad)}
 
 /* ---------- страница результата ---------- */
 .alert{border-radius:var(--radius);padding:14px 16px;font-size:14px;margin-bottom:18px;line-height:1.5}
@@ -538,6 +570,11 @@ function Get-FormPage {
       <p>Данные никуда не отправляются: сервер работает только на этом компьютере.</p>
       <p>Часть реестров закрыта капчей — по ним форма покажет отдельные блоки «требуется ручная проверка» со ссылками.</p>
     </div>
+
+    <div class="update-float">
+      <span class="update-msg" id="updateMsg"></span>
+      <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
+    </div>
   </form>
 </section>
 '@
@@ -594,6 +631,43 @@ function Get-FormPage {
     document.getElementById('go').disabled=true;
     document.getElementById('wait').style.display='';
   });
+
+  // Кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ» в правом нижнем углу формы
+  var updateBtn=document.getElementById('updateBtn');
+  var updateMsg=document.getElementById('updateMsg');
+  if(updateBtn){
+    updateBtn.addEventListener('click',function(){
+      updateBtn.disabled=true;
+      updateMsg.className='update-msg';
+      updateMsg.textContent='Проверяю обновления…';
+      fetch('/update-check',{method:'POST'}).then(function(r){return r.json();}).then(function(j){
+        if(j.ok && j.available){
+          updateMsg.className='update-msg warn';
+          updateMsg.textContent='Доступна версия '+j.version+'. Скачиваю…';
+          return fetch('/update-apply',{method:'POST'}).then(function(r){return r.json();}).then(function(a){
+            if(a.ok){
+              updateMsg.className='update-msg ok';
+              updateMsg.textContent='Обновлено до '+j.version+'. Перезапускаю…';
+              setTimeout(function(){ location.href='/health'; }, 2500);
+            } else {
+              updateMsg.className='update-msg err';
+              updateMsg.textContent=a.error||'Ошибка обновления.';
+              updateBtn.disabled=false;
+            }
+          });
+        } else {
+          updateMsg.className='update-msg ok';
+          updateMsg.textContent=j.ok ? 'Версия актуальна ('+j.current+').' : (j.error||'Не удалось проверить.');
+          if(!j.ok){ updateMsg.className='update-msg err'; }
+          updateBtn.disabled=false;
+        }
+      }).catch(function(){
+        updateMsg.className='update-msg err';
+        updateMsg.textContent='Сеть недоступна или сервер недоступен.';
+        updateBtn.disabled=false;
+      });
+    });
+  }
 })();
 '@
 
@@ -1234,21 +1308,23 @@ if (-not $NoUpdateCheck -and (Test-Path -LiteralPath $updateFolder)) {
     }
 }
 
-# тихая интернет-проверка обновлений через GitHub (если настроен UpdateUrl)
+# тихая интернет-проверка обновлений через GitHub Release + тег (если настроен UpdateUrl)
 if (-not $NoUpdateCheck -and -not [string]::IsNullOrWhiteSpace($UpdateUrl)) {
-    $remoteInfo = Get-RemoteVersionJson -Url $UpdateUrl
-    if ($remoteInfo.Ok -and -not [string]::IsNullOrWhiteSpace($remoteInfo.Version)) {
-        $c = $null; $r2 = $null
-        try { $c = [version]$ScriptVersion } catch { }
-        try { $r2 = [version]$remoteInfo.Version } catch { }
-        if ($c -ne $null -and $r2 -ne $null -and $r2 -gt $c) {
-            Write-Host ''
-            Write-Host ('   Доступна версия ' + $remoteInfo.Version + ' (у вас ' + $ScriptVersion + ').') -ForegroundColor Cyan
-            Write-Host '   Обновить: .\launcher.ps1 -Update' -ForegroundColor Cyan
-            Write-Host ''
-        }
+    if (Test-RemoteUpdateAvailable -Url $UpdateUrl) {
+        $ri = Get-GithubReleaseInfo -Url $UpdateUrl
+        $rvMsg = $ScriptVersion
+        if ($ri.Ok -and -not [string]::IsNullOrWhiteSpace($ri.Version)) { $rvMsg = $ri.Version }
+        Write-Host ''
+        Write-Host ('   Доступна версия ' + $rvMsg + ' (у вас ' + $ScriptVersion + ').') -ForegroundColor Cyan
+        Write-Host '   Обновить: .\launcher.ps1 -Update' -ForegroundColor Cyan
+        Write-Host ''
     }
 }
+
+# --- ручная проверка обновлений: кнопка в правом нижнем углу веб-формы.
+# Форма открывается сразу; проверку/обновление запускает кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ»
+# через маршруты /update-check и /update-apply ниже.
+$pendingRestart = $false
 
 if (-not $NoBrowser) {
     try { Start-Process $url } catch { Write-Host '   Браузер не открылся сам - скопируйте адрес выше.' -ForegroundColor Yellow }
@@ -1319,6 +1395,31 @@ while ($true) {
 
                 Send-Html -Stream $stream -Html (Get-ResultPage -Result $result -ReportUrl $reportUrl -RunId $runId)
             }
+        }
+        # --- проверка обновлений (кнопка в правом нижнем углу формы)
+        elseif ($method -eq 'POST' -and $routePath -eq '/update-check') {
+            $info = Get-GithubReleaseInfo -Url $UpdateUrl
+            $json = ''
+            if (-not $info.Ok) {
+                $json = '{"ok":false,"error":"' + ($info.Error -replace '"','\\"') + '"}'
+            } elseif ([string]::IsNullOrWhiteSpace($UpdateUrl)) {
+                $json = '{"ok":false,"error":"Обновление не настроено"}'
+            } else {
+                $c = $null; $r = $null
+                try { $c = [version]$ScriptVersion } catch { }
+                try { $r = [version]$info.Version } catch { }
+                $available = ($c -ne $null -and $r -ne $null -and $r -gt $c)
+                $json = '{"ok":true,"available":' + $(if($available){'true'}else{'false'}) +
+                        ',"current":"' + $ScriptVersion + '","version":"' + $info.Version + '"}'
+            }
+            Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+        }
+        # --- применить обновление (скачать пофайлово, перезапустить)
+        elseif ($method -eq 'POST' -and $routePath -eq '/update-apply') {
+            $ok = Invoke-GithubUpdate -Url $UpdateUrl
+            if ($ok) { $pendingRestart = $true }
+            $json = '{"ok":' + $(if($ok){'true'}else{'false'}) + '}'
+            Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
         }
         # --- капча
         elseif ($method -eq 'POST' -and $routePath -eq '/captcha') {
@@ -1473,6 +1574,16 @@ while ($true) {
     } finally {
         if ($stream -ne $null) { try { $stream.Dispose() } catch { } }
         if ($client -ne $null) { try { $client.Close() } catch { } }
+    }
+
+    if ($pendingRestart) {
+        Write-Host ''
+        Write-Host '  Обновление применено. Перезапускаю программу...' -ForegroundColor Green
+        if (Restart-Launcher -SelfPath $selfPath) { exit 0 }
+        Write-Host '  Не удалось перезапуститься автоматически.' -ForegroundColor Yellow
+        Write-Host '  Закройте это окно и запустите программу заново.' -ForegroundColor Yellow
+        # зацикливание могло бы держать форму; выходим принудительно
+        exit 0
     }
 }
 
