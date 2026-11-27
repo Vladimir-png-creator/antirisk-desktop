@@ -1,0 +1,1481 @@
+﻿<#
+.SYNOPSIS
+    Веб-форма для проверки контрагента-физлица.
+
+.DESCRIPTION
+    Поднимает локальный веб-сервер только на 127.0.0.1 и открывает форму в браузере.
+    Проверка выполняется модулями в этом же процессе: Росфинмониторинг, иноагенты,
+    ФССП (с вводом капчи прямо в форме), банкротство. Для источников, которые
+    нельзя проверить программно, форма показывает отдельные блоки
+    «требуется ручная проверка» со ссылками.
+
+    Наружу ничего не уходит: сервер слушает только петлевой адрес.
+    Прав администратора не требует.
+
+.PARAMETER Port
+    Порт. 0 (по умолчанию) - подобрать свободный из диапазона 8787-8799.
+
+.PARAMETER NoBrowser
+    Не открывать браузер автоматически.
+
+.PARAMETER TimeoutSec
+    Сколько секунд ждать проверки одного источника.
+
+.PARAMETER Update / UpdateSource / NoUpdateCheck
+    Самообновление из папки _update.
+
+.EXAMPLE
+    .\launcher.ps1
+
+.EXAMPLE
+    .\launcher.ps1 -Port 9000 -NoBrowser
+#>
+#requires -Version 5.0
+[CmdletBinding()]
+param(
+    [int]$Port = 0,
+    [switch]$NoBrowser,
+    [int]$TimeoutSec = 90,
+    [switch]$Update,
+    [string]$UpdateSource = '',
+    [string]$UpdateUrl = 'https://raw.githubusercontent.com/Vladimir-png-creator/antirisk-desktop/main/desktop-version.json',
+    [switch]$NoUpdateCheck,
+    [switch]$NoCache,
+    [switch]$DumpFssp
+)
+
+$ErrorActionPreference = 'Stop'
+
+$ScriptVersion = '3.1.0'
+
+# ---------------------------------------------------------------- модули
+
+function Get-RootFolder {
+    if ($PSScriptRoot) { return $PSScriptRoot }
+    if ($MyInvocation.MyCommand.Path) { return (Split-Path -Parent $MyInvocation.MyCommand.Path) }
+    return (Get-Location).Path
+}
+
+$root = Get-RootFolder
+
+$moduleNames = @('core.ps1', 'requisites.ps1', 'resolve.ps1', 'cache.ps1', 'sources_auto.ps1', 'fedresurs.ps1', 'fns_registry.ps1', 'sources_manual.ps1', 'engine.ps1', 'report.ps1', 'pdf.ps1')
+$missing = @()
+foreach ($m in $moduleNames) {
+    $p = Join-Path $root $m
+    if (Test-Path -LiteralPath $p) {
+        . $p
+    } else {
+        $missing += $m
+    }
+}
+
+# Настраиваем кэш ФССП: папка программы, включён если не указан -NoCache
+if (Get-Command Set-CheckRuntime -ErrorAction SilentlyContinue) {
+    Set-CheckRuntime -Root $root -UseCache (-not $NoCache)
+}
+
+# Отладка ФССП: сохранять сырые ответы в папку fssp_debug
+if ($DumpFssp -and (Get-Command Set-FsspDump -ErrorAction SilentlyContinue)) {
+    $dumpDir = Join-Path $root 'fssp_debug'
+    Set-FsspDump -Root $dumpDir
+    Write-Host ''
+    Write-Host '   Режим отладки ФССП включён.' -ForegroundColor Yellow
+    Write-Host ('   Сырые ответы сохраняются в: ' + $dumpDir) -ForegroundColor Yellow
+    Write-Host '   ВНИМАНИЕ: там персональные данные. После разбора папку удалите.' -ForegroundColor Yellow
+    Write-Host ''
+}
+
+if ($missing.Count -gt 0) {
+    Write-Host ''
+    Write-Host '  Не найдены модули программы:' -ForegroundColor Red
+    foreach ($m in $missing) { Write-Host ('    ' + $m) -ForegroundColor Red }
+    Write-Host ('  Искал в: ' + $root)
+    Write-Host '  Распакуйте архив целиком: launcher.ps1 и модули должны лежать вместе.'
+    Write-Host ''
+    Read-Host 'Нажмите Enter, чтобы закрыть'
+    exit 1
+}
+
+# ---------------------------------------------------------------- обновление
+
+function Get-SelfPath {
+    if ($PSCommandPath) { return $PSCommandPath }
+    if ($MyInvocation.MyCommand.Path) { return $MyInvocation.MyCommand.Path }
+    return $null
+}
+
+function Get-PowerShellExePath {
+    if ($env:OS -eq 'Windows_NT') {
+        $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (Test-Path -LiteralPath $winPs) { return $winPs }
+        return 'powershell.exe'
+    }
+    try { return (Get-Process -Id $PID).Path } catch { return 'pwsh' }
+}
+
+function Test-ScriptSyntax {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    try {
+        $errs = $null; $tokens = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errs)
+        return ($errs -eq $null -or $errs.Count -eq 0)
+    } catch { return $false }
+}
+
+function Get-VersionFromText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $null }
+    $m = [regex]::Match($Text, '\$ScriptVersion\s*=\s*[''"]?([0-9]+(?:\.[0-9]+)*)[''"]?')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Invoke-LauncherUpdate {
+    param([string]$SelfPath, [string]$Folder, [string]$CurrentVersion, [switch]$Silent)
+
+    if ([string]::IsNullOrEmpty($SelfPath)) {
+        if (-not $Silent) { Write-Host '  Не удалось определить свой файл.' -ForegroundColor Yellow }
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $Folder)) {
+        if (-not $Silent) { Write-Host ('  Папка обновлений не найдена: ' + $Folder) -ForegroundColor Yellow }
+        return $false
+    }
+    $remoteFile = Join-Path $Folder 'launcher.ps1'
+    if (-not (Test-Path -LiteralPath $remoteFile)) {
+        if (-not $Silent) { Write-Host ('  В папке обновлений нет launcher.ps1') -ForegroundColor Yellow }
+        return $false
+    }
+
+    $remoteText = $null
+    try { $remoteText = [System.IO.File]::ReadAllText($remoteFile) } catch {
+        if (-not $Silent) { Write-Host ('  Не удалось прочитать: ' + $_.Exception.Message) -ForegroundColor Yellow }
+        return $false
+    }
+    $remoteVersion = Get-VersionFromText $remoteText
+    if ([string]::IsNullOrEmpty($remoteVersion)) {
+        if (-not $Silent) { Write-Host '  В новой версии нет строки с номером версии - пропускаю.' -ForegroundColor Yellow }
+        return $false
+    }
+
+    $cur = $null; $rem = $null
+    try { $cur = [version]$CurrentVersion } catch { }
+    try { $rem = [version]$remoteVersion } catch { }
+    if ($cur -ne $null -and $rem -ne $null -and $rem -le $cur) {
+        if (-not $Silent) { Write-Host ('  Версия ' + $CurrentVersion + ' - последняя.') -ForegroundColor Green }
+        return $false
+    }
+    if (-not (Test-ScriptSyntax $remoteText)) {
+        if (-not $Silent) { Write-Host '  Новая версия не прошла проверку синтаксиса - не ставлю.' -ForegroundColor Red }
+        return $false
+    }
+
+    $backup = $SelfPath + '.bak'
+    try {
+        Copy-Item -LiteralPath $SelfPath -Destination $backup -Force -ErrorAction Stop
+        [System.IO.File]::WriteAllText($SelfPath, $remoteText, (New-Object System.Text.UTF8Encoding($true)))
+    } catch {
+        if (-not $Silent) { Write-Host ('  Не удалось записать: ' + $_.Exception.Message) -ForegroundColor Red }
+        return $false
+    }
+    Write-Host ('  Обновлено: ' + $CurrentVersion + ' -> ' + $remoteVersion) -ForegroundColor Green
+    return $true
+}
+
+function Restart-Launcher {
+    param([string]$SelfPath)
+    if ([string]::IsNullOrEmpty($SelfPath)) { return $false }
+    $exe = Get-PowerShellExePath
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $SelfPath + '"'))
+    if ($Port -gt 0) { $argList += @('-Port', [string]$Port) }
+    if ($NoBrowser) { $argList += '-NoBrowser' }
+    try { Start-Process -FilePath $exe -ArgumentList $argList | Out-Null; return $true } catch { return $false }
+}
+
+# ---------------------------------------------------------------- обновление через GitHub
+
+function Get-RemoteVersionJson {
+    <# Скачивает desktop-version.json и возвращает { Ok, Version, Files, BaseUrl }.
+       Тихий вызов: сеть недоступна - Ok=false, программу не роняет. #>
+    param([string]$Url)
+    $out = [pscustomobject]@{ Ok = $false; Version = ''; Files = @(); BaseUrl = ''; Error = 'не настроен' }
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $out }
+    if (-not (Get-Command Invoke-HttpGet -ErrorAction SilentlyContinue)) { return $out }
+    try {
+        $r = Invoke-HttpGet -Url $Url -TimeoutSec 15
+        if (-not $r.Ok) { $out.Error = $r.Error; return $out }
+        $out.Ok = $true
+        try { $j = $r.Text | ConvertFrom-Json } catch { $out.Ok = $false; $out.Error = 'некорректный JSON'; return $out }
+        $out.Version = [string]$j.desktopVersion
+        $base = [string]$j.baseUrl
+        if ([string]::IsNullOrWhiteSpace($base)) { $base = $Url.Substring(0, $Url.LastIndexOf('/') + 1) }
+        $out.BaseUrl = $base.TrimEnd('/') + '/'
+        $files = @()
+        foreach ($f in @($j.files)) { $files += [string]$f }
+        $out.Files = $files
+        $out.Error = ''
+    } catch {
+        $out.Ok = $false; $out.Error = $_.Exception.Message
+    }
+    return $out
+}
+
+function Test-RemoteUpdateAvailable {
+    <# Только проверка на старте: есть ли новая версия. Возвращает $true, если сервер новее. #>
+    param([string]$Url)
+    $info = Get-RemoteVersionJson -Url $Url
+    if (-not $info.Ok -or [string]::IsNullOrWhiteSpace($info.Version)) { return $false }
+    $c = $null; $r = $null
+    try { $c = [version]$ScriptVersion } catch { }
+    try { $r = [version]$info.Version } catch { }
+    return ($c -ne $null -and $r -ne $null -and $r -gt $c)
+}
+
+function Invoke-GithubUpdate {
+    <# Сетевой механизм обновления: по desktop-version.json скачивает все файлы
+       из files по baseUrl, делает резервные .bak и заменяет рабочие версии.
+       Каждый файл проверяется на синтаксис до замены. #>
+    param([string]$Url)
+    $info = Get-RemoteVersionJson -Url $Url
+    if (-not $info.Ok) {
+        Write-Host ('  Не удалось получить desktop-version.json: ' + $info.Error) -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host ''
+    Write-Host ('  Серверная версия: ' + $info.Version + ', файлов в обновлении: ' + $info.Files.Count) -ForegroundColor DarkGray
+
+    $c = $null; $r = $null
+    try { $c = [version]$ScriptVersion } catch { }
+    try { $r = [version]$info.Version } catch { }
+    if ($c -ne $null -and $r -ne $null -and $r -le $c) {
+        Write-Host '  Версия актуальна, обновление не требуется.' -ForegroundColor Green
+        return $false
+    }
+
+    if ($info.Files.Count -eq 0) {
+        Write-Host '  В desktop-version.json нет списка файлов для обновления.' -ForegroundColor Yellow
+        return $false
+    }
+
+    $downloaded = @(); $failed = @()
+    foreach ($f in $info.Files) {
+        if ([string]::IsNullOrWhiteSpace($f)) { continue }
+        $name = [System.IO.Path]::GetFileName($f)
+        $target = Join-Path $root $name
+        $remoteUrl = $info.BaseUrl + $name
+        Write-Host ('  Скачиваю: ' + $name) -ForegroundColor DarkGray
+        $rq = Invoke-HttpGet -Url $remoteUrl -TimeoutSec 30
+        if (-not $rq.Ok) {
+            Write-Host ('    нет ответа: ' + $rq.Error) -ForegroundColor Red
+            $failed += $name
+            continue
+        }
+        if (-not (Test-ScriptSyntax $rq.Text)) {
+            Write-Host ('    не прошёл проверку синтаксиса - не ставлю.') -ForegroundColor Red
+            $failed += $name
+            continue
+        }
+        # резервная копия текущей версии (если файл есть)
+        if (Test-Path -LiteralPath $target) {
+            $backup = $target + '.bak'
+            try { Copy-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop }
+            catch { Write-Host ('    не удалось сделать .bak: ' + $_.Exception.Message) -ForegroundColor Yellow }
+        }
+        try {
+            [System.IO.File]::WriteAllText($target, $rq.Text, (New-Object System.Text.UTF8Encoding($true)))
+            $downloaded += $name
+        } catch {
+            Write-Host ('    не удалось записать: ' + $_.Exception.Message) -ForegroundColor Red
+            $failed += $name
+        }
+    }
+
+    Write-Host ''
+    if ($downloaded.Count -gt 0) {
+        Write-Host ('  Обновлено файлов: ' + $downloaded.Count) -ForegroundColor Green
+        Write-Host ('  Версия: ' + $ScriptVersion + ' -> ' + $info.Version) -ForegroundColor Green
+        Write-Host '  Резервные копии (.bak) сохранены рядом с файлами.' -ForegroundColor DarkGray
+    }
+    if ($failed.Count -gt 0) {
+        Write-Host ('  Не удалось обновить: ' + ($failed -join ', ')) -ForegroundColor Red
+    }
+    return ($downloaded.Count -gt 0 -and $failed.Count -eq 0)
+}
+
+$selfPath = Get-SelfPath
+$updateFolder = $(if ([string]::IsNullOrEmpty($UpdateSource)) { Join-Path $root '_update' } else { $UpdateSource })
+
+if ($Update) {
+    # Сначала сетевой механизм, если указан UpdateUrl. Локальный - как запасной.
+    $done = $false
+    if (-not [string]::IsNullOrWhiteSpace($UpdateUrl)) {
+        Write-Host ''
+        Write-Host ('  Проверяю обновления (GitHub): ' + $UpdateUrl) -ForegroundColor DarkGray
+        if (Invoke-GithubUpdate -Url $UpdateUrl) { $done = $true }
+    }
+    if (-not $done) {
+        Write-Host ''
+        Write-Host ('  Проверяю обновления в: ' + $updateFolder) -ForegroundColor DarkGray
+        if (Invoke-LauncherUpdate -SelfPath $selfPath -Folder $updateFolder -CurrentVersion $ScriptVersion) { $done = $true }
+    }
+    if ($done) {
+        Write-Host '  Перезапускаюсь...' -ForegroundColor Green
+        if (Restart-Launcher -SelfPath $selfPath) { exit 0 }
+        Read-Host 'Нажмите Enter, чтобы закрыть'
+        exit 0
+    }
+    Write-Host ('  Текущая версия: ' + $ScriptVersion) -ForegroundColor DarkGray
+    Write-Host ''
+    Read-Host 'Нажмите Enter, чтобы закрыть'
+    exit 0
+}
+
+# ---------------------------------------------------------------- HTML и утилиты
+
+function ConvertTo-HtmlText {
+    param([string]$Text)
+    if ($null -eq $Text) { return '' }
+    $s = [string]$Text
+    $s = $s.Replace('&', '&amp;')
+    $s = $s.Replace('<', '&lt;')
+    $s = $s.Replace('>', '&gt;')
+    $s = $s.Replace('"', '&quot;')
+    return $s
+}
+
+function Get-FormCss {
+    return @'
+:root{
+  --brand-dark:#0F3460; --brand-accent:#2E86DE; --ink:#1A1A1A; --muted:#666666;
+  --line:#D1D5DB; --bg:#E9F1FA; --card:#FFFFFF;
+  --ok:#1E8E4E; --warn:#C77700; --bad:#C62828; --blue:#2E86DE;
+  --radius:12px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Segoe UI Variable',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.wrap{max-width:960px;margin:0 auto 60px;padding:0 20px}
+
+/* ---------- шапка (по левому краю) ---------- */
+.header{max-width:600px;margin:0 auto;padding:40px 20px 24px;text-align:left}
+.logo{display:flex;align-items:center;gap:20px}
+.logo .icon{width:104px;height:116px;display:block;flex:none}
+.brand{display:flex;flex-direction:column;justify-content:center}
+.title{color:var(--brand-dark);font-family:'Segoe UI','Segoe UI Variable',Tahoma,Arial,sans-serif;font-size:50px;font-weight:700;text-decoration:underline;letter-spacing:.5px;margin:0;line-height:1.05}
+.subtitle{color:#1A1A1A;font-family:Arial,'Helvetica Neue',sans-serif;font-size:14px;line-height:1.4;margin:8px 0 0;letter-spacing:.2px}
+.subtitle .sub2{font-size:10px;display:block}
+
+/* ---------- блок поиска (карточка до 600px) ---------- */
+.search-block{max-width:600px;margin:0 auto 40px;padding:24px;background:var(--card);border-radius:var(--radius);box-shadow:0 4px 12px rgba(0,0,0,.08);border:1px solid #E6EBF1}
+.section-title{font-size:18px;font-weight:700;color:var(--brand-dark);margin:0 0 4px}
+.section-hint{font-size:13px;color:var(--muted);margin:0 0 22px}
+.tabs{display:flex;gap:8px;margin-bottom:24px}
+.tab{flex:1;padding:11px 12px;border-radius:8px;border:1px solid transparent;background:#F5F7FA;color:var(--brand-accent);font-size:14px;font-family:inherit;cursor:pointer;transition:.16s;font-weight:600}
+.tab:hover{background:#EDF3FA}
+.tab.active{background:var(--brand-dark);color:#FFFFFF}
+.tab.recommended{border-color:var(--brand-accent)}
+.search-form{display:flex;flex-direction:column;gap:16px}
+.input{width:100%;padding:12px 16px;border:1px solid var(--line);border-radius:8px;font-size:16px;font-family:inherit;color:var(--ink);background:var(--card);transition:.15s}
+.input::placeholder{color:#9AA3AE}
+.input:hover{border-color:#A7B4C2}
+.input:focus{outline:none;border-color:var(--brand-accent);box-shadow:0 0 0 3px rgba(46,134,222,.16)}
+.field-hint{font-size:12px;color:var(--muted);margin:-6px 2px 0;line-height:1.4}
+.btn-primary{background:var(--brand-dark);color:#FFFFFF;padding:14px 24px;border-radius:8px;font-size:16px;font-family:inherit;font-weight:600;cursor:pointer;border:none;transition:.15s}
+.btn-primary:hover{background:#14406e}
+.btn-primary:active{transform:translateY(0)}
+.btn-primary:disabled{background:#7d93af;cursor:default}
+.disclaimer{margin-top:24px;font-size:12px;color:#666666;line-height:1.5}
+.disclaimer p{margin:4px 0}
+
+/* ---------- страница результата ---------- */
+.alert{border-radius:var(--radius);padding:14px 16px;font-size:14px;margin-bottom:18px;line-height:1.5}
+.alert.err{background:#FDECEC;color:#8E1F1F;border:1px solid #F5C6C6}
+.alert.info{background:#E6F1FB;color:#06456F;border:1px solid #C2DBEF}
+.alert.warn{background:#FFF6E6;color:#7A4B00;border:1px solid #F3DBAC}
+.card{background:var(--card);border:1px solid #E6EBF1;border-radius:var(--radius);padding:22px 24px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.card h2{font-size:15px;margin:0 0 14px;font-weight:700;color:var(--brand-dark)}
+.card .hint{font-size:13px;color:var(--muted);margin:0 0 16px}
+.risk{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.risk-badge{padding:10px 22px;border-radius:12px;color:#fff;font-weight:750;font-size:16px}
+.risk-badge.low{background:#1E8E4E}.risk-badge.mid{background:#C77700}.risk-badge.high{background:#C62828}
+.risk-meta{font-size:13px;color:var(--muted)}
+.person{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:15px}
+.person .k{color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #EEF1F5;vertical-align:top}
+tr th{background:#F2F6FB}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;font-weight:700}
+tbody tr:last-child td{border-bottom:none}
+.pill{display:inline-block;padding:3px 12px;border-radius:20px;font-size:12px;font-weight:650;white-space:nowrap}
+.pill.ok{background:#E6F5EC;color:var(--ok)}
+.pill.bad{background:#FDECEC;color:var(--bad)}
+.pill.warn{background:#FFF3E0;color:var(--warn)}
+.pill.info{background:#EAF3F9;color:var(--blue)}
+.pill.mut{background:#E7EEF5;color:#5A6E85}
+.manual{border:1px solid #C9DBEA;background:#F4F9FD;border-radius:var(--radius);padding:16px 18px;margin-bottom:12px}
+.manual .h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.manual .name{font-weight:700;font-size:15px;color:var(--brand-dark)}
+.manual .url{font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;color:var(--blue);word-break:break-all;display:block;margin:4px 0}
+.manual .row{font-size:14px;margin-top:6px}
+.manual .lbl{color:var(--muted)}
+.manual .query{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;display:inline-block;margin-top:3px}
+.captcha{text-align:center;padding:16px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:14px}
+.captcha img{border:1px solid #CBD9E6;border-radius:8px;max-width:100%}
+.captcha .in{display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap}
+.captcha input{padding:9px 12px;border:1.5px solid var(--line);border-radius:8px;font-size:15px;width:170px}
+.captcha .msg{font-size:13px;margin-top:8px;min-height:18px}
+.actions{display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--brand-dark);color:#fff;border:0;border-radius:8px;padding:12px 28px;font-size:15px;font-weight:600;font-family:inherit;cursor:pointer;transition:.15s;text-decoration:none}
+.btn:hover{background:#14406e}
+.btn.ghost{background:var(--card);color:var(--ink);border:1.5px solid var(--line)}
+.btn.ghost:hover{background:#F5F8FC}
+.btn.small{padding:9px 18px;font-size:14px}
+.foot{font-size:12px;color:var(--muted);margin-top:8px}
+.site-foot{max-width:960px;margin:0 auto;padding:0 20px 34px;text-align:center}
+.site-foot .legal-link{font-size:13px;color:var(--brand-accent);text-decoration:none;border-bottom:1px solid rgba(46,134,222,.4);padding-bottom:1px;cursor:pointer}
+.site-foot .legal-link:hover{color:var(--brand-dark);border-bottom-color:var(--brand-dark)}
+.site-foot .site-ver{display:block;margin-top:10px;font-size:12px;color:var(--muted)}
+.legal-page .legal-txt{font-size:14px;color:var(--ink);line-height:1.6}
+.legal-page .legal-txt p{margin:0 0 12px}
+.legal-page .legal-txt p:last-child{margin-bottom:0}
+.legal-back{margin:20px 0 0}
+.mono{font-family:Consolas,'Cascadia Mono',monospace}
+@media(max-width:640px){.wrap{padding:0 14px}.header{padding:28px 14px 20px}.search-block{padding:18px}.tabs{flex-direction:column}.tab{padding:11px 12px}}
+'@
+}
+
+function Get-PageShell {
+    param([string]$Title, [string]$BodyHtml, [string]$ExtraScript = '')
+    $css = Get-FormCss
+    $t = ConvertTo-HtmlText $Title
+    $shell = @'
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title><style>{{CSS}}</style></head>
+<body>
+<header class="header">
+  <div class="logo">
+    <svg width="104" height="116" viewBox="0 0 72 82" xmlns="http://www.w3.org/2000/svg" class="icon">
+      <defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#2E5C8A"/><stop offset="100%" stop-color="#1B3A5C"/>
+      </linearGradient></defs>
+      <path d="M36 2 L68 12 L68 42 C68 60 54 72 36 80 C18 72 4 60 4 42 L4 12 Z" fill="url(#sg)" stroke="#16304A" stroke-width="2"/>
+      <path d="M36 8 L62 16 L62 42 C62 56 51 66 36 73 C21 66 10 56 10 42 L10 16 Z" fill="none" stroke="#7FA8CC" stroke-width="1.5" opacity="0.6"/>
+      <path d="M22 40 L32 50 L50 30" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="brand">
+      <h1 class="title">АНТИРИСК</h1>
+      <p class="subtitle"><span class="sub1">ПРОВЕРКА КОНТРАГЕНТА</span><br /><span class="sub2">ФИЗИЧЕСКОЕ ЛИЦО</span></p>
+    </div>
+  </div>
+</header>
+<div class="wrap">{{BODY}}</div>
+<footer class="site-foot">
+  <a class="legal-link" href="/legal">Правовая информация</a>
+  <span class="site-ver">{{VERSION}}</span>
+</footer>
+<script>{{SCRIPT}}</script>
+</body></html>
+'@
+    return $shell.Replace('{{TITLE}}', $t).Replace('{{CSS}}', $css).Replace('{{BODY}}', $BodyHtml).Replace('{{SCRIPT}}', $ExtraScript).Replace('{{VERSION}}', $ScriptVersion)
+}
+
+# ---------------------------------------------------------------- форма ввода
+
+function Get-FormPage {
+    param([string]$ErrorMessage = '', [hashtable]$Values = @{})
+
+    $err = ''
+    if (-not [string]::IsNullOrEmpty($ErrorMessage)) {
+        $err = '<div class="alert err">' + (ConvertTo-HtmlText $ErrorMessage) + '</div>'
+    }
+
+    $vFio   = ConvertTo-HtmlText ([string]$Values['fio'])
+    $vBirth = ConvertTo-HtmlText ([string]$Values['birth'])
+    $vInn   = ConvertTo-HtmlText ([string]$Values['inn'])
+    $mode = [string]$Values['mode']
+    if ([string]::IsNullOrEmpty($mode)) { $mode = 'fio' }
+
+    $mFio = ''; $mBirth = ''; $mInn = ''
+    switch ($mode) {
+        'inn'   { $mInn = ' active' }
+        'birth' { $mBirth = ' active' }
+        default { $mFio = ' active' }
+    }
+
+    $body = @'
+{{ERR}}
+<section class="search-block">
+  <h2 class="section-title">Кого проверяем</h2>
+  <p class="section-hint">Выберите режим — поля переключатся сами. Чем больше данных, тем точнее проверка.</p>
+
+  <div class="tabs" id="tabs">
+    <button type="button" class="tab{{M_FIO}}" data-mode="fio">Только ФИО</button>
+    <button type="button" class="tab recommended{{M_BIRTH}}" data-mode="birth">ФИО + дата рождения</button>
+    <button type="button" class="tab{{M_INN}}" data-mode="inn">По ИНН</button>
+  </div>
+
+  <form id="f" class="search-form" method="post" action="/check">
+    <input type="hidden" name="mode" id="modeField" value="{{MODE}}">
+
+    <div id="blockFio">
+      <input type="text" name="fio" id="fio" class="input" autocomplete="off" placeholder="Иванов Иван Иванович" value="{{V_FIO}}">
+      <div id="blockBirth">
+        <input type="text" name="birth" id="birth" class="input" autocomplete="off" placeholder="дд.мм.гггг" value="{{V_BIRTH}}">
+      </div>
+    </div>
+
+    <div id="blockInn">
+      <input type="text" name="inn" id="inn" class="input" inputmode="numeric" autocomplete="off" placeholder="10 или 12 цифр" maxlength="12" value="{{V_INN}}">
+      <p class="field-hint" id="innHint">С ИНН дополнительно проверяется банкротство. Для ИП по ИНН можно определить ФИО. ИНН — необязательно.</p>
+    </div>
+
+    <button type="submit" class="btn-primary" id="go">Проверить</button>
+    <span class="pill" id="wait" style="display:none;color:var(--brand-accent);background:#EAF3F9;text-align:center">Идёт проверка, это может занять до минуты…</span>
+
+    <div class="disclaimer">
+      <p>Данные никуда не отправляются: сервер работает только на этом компьютере.</p>
+      <p>Часть реестров закрыта капчей — по ним форма покажет отдельные блоки «требуется ручная проверка» со ссылками.</p>
+    </div>
+  </form>
+</section>
+'@
+
+    $body = $body.Replace('{{ERR}}', $err)
+    $body = $body.Replace('{{M_FIO}}', $mFio).Replace('{{M_BIRTH}}', $mBirth).Replace('{{M_INN}}', $mInn)
+    $body = $body.Replace('{{MODE}}', $mode)
+    $body = $body.Replace('{{V_FIO}}', $vFio).Replace('{{V_BIRTH}}', $vBirth).Replace('{{V_INN}}', $vInn)
+
+    $js = @'
+(function(){
+  var tabs=document.querySelectorAll('.tab');
+  var modeField=document.getElementById('modeField');
+  var bFio=document.getElementById('blockFio'), bBirth=document.getElementById('blockBirth'), bInn=document.getElementById('blockInn');
+  var innHint=document.getElementById('innHint');
+  function markOn(m){
+    for(var i=0;i<tabs.length;i++){
+      if(tabs[i].getAttribute('data-mode')===m){ tabs[i].className=tabs[i].className.replace(/\s*active/,'')+' active'; }
+      else { tabs[i].className=tabs[i].className.replace(/\s*active/,''); }
+    }
+  }
+  function apply(m){
+    modeField.value=m;
+    bFio.style.display=(m==='inn')?'none':'';
+    bBirth.style.display=(m==='birth')?'':'none';
+    bInn.style.display='';
+    if(m==='inn'){
+      innHint.textContent='По ИНН попробуем определить ФИО через ЕГРИП. Работает для ИП; для обычного физлица ФНС ФИО не публикует. ИНН — обязательное поле.';
+    } else {
+      innHint.textContent='С ИНН дополнительно проверяется банкротство. Для ИП по ИНН можно определить ФИО. ИНН — необязательно.';
+    }
+    markOn(m);
+  }
+  for(var i=0;i<tabs.length;i++){
+    tabs[i].addEventListener('click', function(){ apply(this.getAttribute('data-mode')); });
+  }
+  apply(modeField.value||'fio');
+
+  document.getElementById('f').addEventListener('submit',function(e){
+    var m=modeField.value, err='';
+    var inn=(document.getElementById('inn').value||'').replace(/\s+/g,'');
+    var fio=(document.getElementById('fio').value||'').trim();
+    var birth=(document.getElementById('birth').value||'').trim();
+    if(m==='inn'){
+      if(inn===''){err='Введите ИНН.';}
+      else if(!/^\d{10}$|^\d{12}$/.test(inn)){err='ИНН бывает из 10 или 12 цифр.';}
+    }else{
+      if(inn!=='' && !/^\d{10}$|^\d{12}$/.test(inn)){err='ИНН бывает из 10 или 12 цифр. Проверьте или очистите поле.';}
+      if(fio===''){err='Введите ФИО.';}
+      else if(fio.split(/\s+/).length<2){err='Укажите хотя бы фамилию и имя.';}
+      if(err===''&&m==='birth'&&!/^\d{2}\.\d{2}\.\d{4}$/.test(birth)){err='Дата рождения в формате дд.мм.гггг.';}
+    }
+    if(err!==''){e.preventDefault();alert(err);return;}
+    document.getElementById('go').disabled=true;
+    document.getElementById('wait').style.display='';
+  });
+})();
+'@
+
+    return Get-PageShell -Title 'Проверка контрагента' -BodyHtml $body -ExtraScript $js
+}
+
+# ---------------------------------------------------------------- правовая информация
+
+function Get-LegalPage {
+    $body = @'
+<section class="search-block legal-page">
+  <h2 class="section-title">Правовая информация</h2>
+  <div class="legal-txt">
+    <p>Исключительное право на программу «АНТИРИСК» принадлежит Рождественскому Владимиру Анатольевичу.</p>
+    <p>Уведомление относится к программе «АНТИРИСК», её собственному исходному коду и документации.</p>
+    <p>Без письменного разрешения правообладателя не допускаются копирование, изменение, распространение программы, передача её копий третьим лицам и развёртывание самостоятельных экземпляров, за исключением случаев, предусмотренных законом.</p>
+    <p>Обычная работа через предоставленный веб-интерфейс, включая необходимую для неё загрузку файлов браузером, а также сохранение и использование сформированных отчётов разрешены в пределах предоставленного доступа. Доступ к сервису не означает передачу исключительного права на программу.</p>
+    <p>Отдельное соглашение с правообладателем может разрешать дополнительные способы использования. Права, предоставленные законом и не допускающие ограничения договором, сохраняются.</p>
+    <p>Сторонние библиотеки, шрифты, модели и другие компоненты сохраняют собственные лицензии и указания правообладателей. Настоящее уведомление их не изменяет и не устанавливает исключительных прав на сведения ФССП и данные пользователей.</p>
+    <p>Проверки и использование полученных сведений допускаются только при наличии законных оснований.</p>
+  </div>
+  <p class="legal-back"><a class="btn ghost small" href="/">На главную</a></p>
+</section>
+'@
+    return Get-PageShell -Title 'Правовая информация' -BodyHtml $body
+}
+
+# ---------------------------------------------------------------- страница результата
+
+function Get-StatusPill {
+    param([string]$Status, [bool]$Critical = $false)
+    switch ($Status) {
+        'found'     { if ($Critical) { return '<span class="pill bad">НАЙДЕНО (критично)</span>' } return '<span class="pill bad">НАЙДЕНО</span>' }
+        'not_found' { return '<span class="pill ok">не найдено</span>' }
+        'manual'    { return '<span class="pill warn">ручная проверка</span>' }
+        'captcha'   { return '<span class="pill info">нужна капча</span>' }
+        'error'     { return '<span class="pill mut">недоступен</span>' }
+        default     { return '<span class="pill mut">' + (ConvertTo-HtmlText $Status) + '</span>' }
+    }
+}
+
+function Get-ResultPage {
+    param($Result, [string]$ReportUrl = '', [string]$RunId = '')
+
+    $person = $Result.Person
+    $risk = $Result.Risk
+    $full = Get-FullName $person
+
+    $badgeClass = 'high'
+    if ($risk.Risk -eq 'НИЗКИЙ') { $badgeClass = 'low' }
+    elseif ($risk.Risk -eq 'СРЕДНИЙ') { $badgeClass = 'mid' }
+
+    $parts = New-Object System.Collections.ArrayList
+
+    # --- итог
+    $head = '<div class="card"><div class="risk">' +
+            '<div class="risk-badge ' + $badgeClass + '">Риск: ' + (ConvertTo-HtmlText $risk.Risk) + '</div>' +
+            '<div class="risk-meta">Баллы: ' + $risk.Score + ' из порога ' + $risk.Threshold +
+            ' &middot; проверено автоматически: ' + $risk.CheckedCount +
+            ' &middot; вручную: ' + $risk.ManualCount + '</div></div>'
+    if ($risk.Reasons.Count -gt 0) {
+        $head += '<div class="alert warn" style="margin-top:16px;margin-bottom:0"><b>Почему такой уровень:</b><ul style="margin:8px 0 0;padding-left:20px">'
+        foreach ($r in $risk.Reasons) { $head += '<li>' + (ConvertTo-HtmlText $r) + '</li>' }
+        $head += '</ul></div>'
+    }
+    $head += '</div>'
+    [void]$parts.Add($head)
+
+    # --- кто проверялся
+    $who = '<div class="card"><h2>Кого проверяли</h2><div class="person">'
+    if (-not [string]::IsNullOrEmpty($full)) {
+        $fioMark = ''
+        if ($Result.FioAuto) {
+            $fioMark = ' <span class="pill warn">определено по ИНН</span>'
+        }
+        $who += '<div class="k">ФИО</div><div><b>' + (ConvertTo-HtmlText $full) + '</b>' + $fioMark + '</div>'
+    }
+    if ($person.ContainsKey('birth_date') -and -not [string]::IsNullOrEmpty($person['birth_date'])) {
+        $who += '<div class="k">Дата рождения</div><div>' + (ConvertTo-HtmlText $person['birth_date']) + '</div>'
+    }
+    if ($person.ContainsKey('inn') -and -not [string]::IsNullOrEmpty($person['inn'])) {
+        $who += '<div class="k">ИНН</div><div class="mono">' + (ConvertTo-HtmlText $person['inn']) + '</div>'
+    }
+    $who += '<div class="k">Дата проверки</div><div>' + $Result.Started.ToString('dd.MM.yyyy HH:mm') + '</div>'
+    $who += '<div class="k">Заняло</div><div>' + $Result.ElapsedSec + ' с</div>'
+    $who += '</div>'
+
+    # ФИО не определилось - показываем причину прямо здесь, чтобы не искать её в логах
+    if ([string]::IsNullOrEmpty($full) -and $Result.Resolved -ne $null) {
+        $rs = $Result.Resolved
+        $why = [string]$rs.Detail
+        if ([string]::IsNullOrEmpty($why)) { $why = 'причина не указана' }
+        $who += '<div class="alert warn" style="margin:16px 0 0">'
+        $who += '<b>ФИО по ИНН определить не удалось</b><br>'
+        $who += '<span style="font-size:14px">' + (ConvertTo-HtmlText $why) + '</span><br>'
+        $who += '<span style="font-size:13px">Источники, которым нужно ФИО, остались непроверенными. '
+        $who += 'Проверить вручную: <a href="https://egrul.nalog.ru/index.html" target="_blank" rel="noopener">egrul.nalog.ru</a></span>'
+        $who += '</div>'
+    }
+    $who += '</div>'
+    [void]$parts.Add($who)
+
+    # --- ALARM
+    if ($Result.Requisites -ne $null -and $Result.Requisites.HasAlarm) {
+        $al = '<div class="card"><div class="alert err" style="margin-bottom:0"><b>Проблемы с реквизитами</b><ul style="margin:8px 0 0;padding-left:20px">'
+        foreach ($w in $Result.Requisites.WarnChecks) { $al += '<li>' + (ConvertTo-HtmlText $w) + '</li>' }
+        $al += '</ul><div style="margin-top:8px;font-size:13px">По некорректным реквизитам результат может быть недостоверен. Риск поднят до ВЫСОКОГО.</div></div></div>'
+        [void]$parts.Add($al)
+    }
+
+    # --- капчи
+    $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' })
+    if ($captchas.Count -gt 0) {
+        $cap = '<div class="card"><h2>Нужно ввести капчу</h2>' +
+               '<p class="hint">ФССП просит подтвердить, что запрос делает человек. Введите код с картинки — проверка продолжится.</p>'
+        foreach ($c in $captchas) {
+            $cid = ''; $img = ''
+            if ($c.Extra -ne $null -and $c.Extra.ContainsKey('CaptchaId')) { $cid = [string]$c.Extra['CaptchaId'] }
+            if ($c.Extra -ne $null -and $c.Extra.ContainsKey('ImageB64')) { $img = [string]$c.Extra['ImageB64'] }
+            $cap += '<div class="captcha" data-cid="' + (ConvertTo-HtmlText $cid) + '" data-run-id="' + (ConvertTo-HtmlText $RunId) + '">'
+            $cap += '<div style="font-weight:600;margin-bottom:10px">' + (ConvertTo-HtmlText (Get-SourceLabel $c.Source)) + '</div>'
+            if (-not [string]::IsNullOrEmpty($img)) {
+                $cap += '<img src="data:image/png;base64,' + $img + '" alt="капча">'
+            }
+            $cap += '<div class="in"><input type="text" class="cap-in" placeholder="Код с картинки" maxlength="10">'
+            $cap += '<button type="button" class="btn small cap-go">Проверить</button></div>'
+            $cap += '<div class="msg"></div></div>'
+        }
+        $cap += '</div>'
+        [void]$parts.Add($cap)
+    }
+
+    # --- автоматические
+    $auto = @($Result.Results | Where-Object { $_.Status -ne 'manual' })
+    if ($auto.Count -gt 0) {
+        $t = '<div class="card"><h2>Автоматические проверки</h2><table>' +
+             '<tr><th style="width:34%">Источник</th><th style="width:22%">Результат</th><th>Что найдено</th></tr>'
+        foreach ($r in $auto) {
+            $t += '<tr><td><b>' + (ConvertTo-HtmlText (Get-SourceLabel $r.Source)) + '</b></td>'
+            $t += '<td>' + (Get-StatusPill -Status $r.Status -Critical ([bool]$r.Critical)) + '</td>'
+            $detailHtml = ConvertTo-HtmlText $r.Detail
+            $detailHtml = $detailHtml.Replace("`r`n", '<br>').Replace("`n", '<br>')
+            $t += '<td>' + $detailHtml + '</td></tr>'
+        }
+        $t += '</table></div>'
+        [void]$parts.Add($t)
+    }
+
+    # --- ручные блоки
+    $manual = @($Result.Results | Where-Object { $_.Status -eq 'manual' })
+    if ($manual.Count -gt 0) {
+        $m = '<div class="card"><h2>Требуется ручная проверка</h2>' +
+             '<p class="hint">Эти источники закрыты капчей или защитой от роботов. Откройте ссылку, вставьте данные и проверьте результат. Категория риска определяется пользователем самостоятельно после проверки.</p>'
+        foreach ($x in $manual) {
+            $title = Get-SourceLabel $x.Source
+            $steps = ''; $note = ''
+            if ($x.Extra -ne $null) {
+                if ($x.Extra.ContainsKey('Title')) { $title = [string]$x.Extra['Title'] }
+                if ($x.Extra.ContainsKey('Steps')) { $steps = [string]$x.Extra['Steps'] }
+                if ($x.Extra.ContainsKey('Note')) { $note = [string]$x.Extra['Note'] }
+            }
+            $m += '<div class="manual"><div class="h"><span class="name">' + (ConvertTo-HtmlText $title) + '</span>' +
+                  '<span class="pill warn">требуется ручная проверка</span></div>'
+            if (-not [string]::IsNullOrEmpty($x.Detail) -and $x.Detail -ne 'Требуется ручная проверка') {
+                $m += '<div class="row" style="color:#7A4B00">' + (ConvertTo-HtmlText $x.Detail) + '</div>'
+            }
+            if (-not [string]::IsNullOrEmpty($steps)) {
+                $m += '<div class="row"><span class="lbl">Как проверить:</span> ' + (ConvertTo-HtmlText $steps) + '</div>'
+            }
+            if (-not [string]::IsNullOrEmpty($x.Query)) {
+                $m += '<div class="row"><span class="lbl">Что вставить:</span><br><span class="query">' + (ConvertTo-HtmlText $x.Query) + '</span></div>'
+            }
+            if (-not [string]::IsNullOrEmpty($note)) {
+                $m += '<div class="row"><span class="lbl">На что смотреть:</span> ' + (ConvertTo-HtmlText $note) + '</div>'
+            }
+            # Основная ссылка
+            if (-not [string]::IsNullOrEmpty($x.Link)) {
+                $m += '<div style="margin-top:12px"><a class="btn small" href="' + (ConvertTo-HtmlText $x.Link) + '" target="_blank" rel="noopener">Открыть источник</a></div>'
+                $m += '<span class="url">' + (ConvertTo-HtmlText $x.Link) + '</span>'
+            }
+
+            # Альтернативная ссылка (есть у судов общей юрисдикции)
+            $altUrl = ''
+            $altTitle = ''
+            if ($x.Extra -ne $null -and $x.Extra.ContainsKey('Url2')) { $altUrl = [string]$x.Extra['Url2'] }
+            if ($x.Extra -ne $null -and $x.Extra.ContainsKey('Url2Title')) { $altTitle = [string]$x.Extra['Url2Title'] }
+            if (-not [string]::IsNullOrEmpty($altUrl)) {
+                if ([string]::IsNullOrEmpty($altTitle)) { $altTitle = 'Альтернативный источник' }
+                $m += '<div style="margin-top:10px"><a class="btn small ghost" href="' + (ConvertTo-HtmlText $altUrl) + '" target="_blank" rel="noopener">' + (ConvertTo-HtmlText $altTitle) + '</a></div>'
+                $m += '<span class="url">' + (ConvertTo-HtmlText $altUrl) + '</span>'
+            }
+            $m += '</div>'
+        }
+        $m += '</div>'
+        [void]$parts.Add($m)
+    }
+
+    # --- реквизиты
+    if ($Result.Requisites -ne $null -and $Result.Requisites.Checks.Count -gt 0) {
+        $q = '<div class="card"><h2>Проверка реквизитов</h2><table>' +
+             '<tr><th style="width:34%">Что проверяли</th><th style="width:18%">Результат</th><th>Детали</th></tr>'
+        foreach ($c in $Result.Requisites.Checks) {
+            $cls = 'ok'
+            if ($c.Status -eq 'warn') { $cls = 'bad' } elseif ($c.Status -eq 'info') { $cls = 'info' }
+            $q += '<tr><td>' + (ConvertTo-HtmlText $c.Title) + '</td>'
+            $q += '<td><span class="pill ' + $cls + '">' + (ConvertTo-HtmlText $c.Status) + '</span></td>'
+            $q += '<td>' + (ConvertTo-HtmlText $c.Detail) + '</td></tr>'
+        }
+        $q += '</table></div>'
+        [void]$parts.Add($q)
+    }
+
+    # --- действия
+    # Кнопки: «Скачать отчёт» (PDF) и «Новая проверка».
+    # «Открыть полный отчёт» убрана: карта рисков уже показана на этой странице,
+    # открывать её ещё раз в новой вкладке - двойная работа.
+    $acts = '<div class="actions">'
+    if (-not [string]::IsNullOrEmpty($RunId)) {
+        $acts += '<a class="btn" href="/report?id=' + (ConvertTo-HtmlText $RunId) + '&download=1">Скачать отчёт</a>'
+    }
+    $acts += '<a class="btn ghost" href="/">Новая проверка</a></div>'
+    [void]$parts.Add($acts)
+
+    $js = @'
+(function(){
+  document.querySelectorAll('.captcha').forEach(function(box){
+    var cid = box.getAttribute('data-cid');
+    var rid = box.getAttribute('data-run-id') || '';
+    var inp = box.querySelector('.cap-in');
+    var btn = box.querySelector('.cap-go');
+    var msg = box.querySelector('.msg');
+    btn.addEventListener('click', function(){
+      var code = (inp.value||'').trim();
+      if(!code){ msg.textContent='Введите код с картинки'; msg.style.color='#C62828'; return; }
+      btn.disabled = true; msg.textContent='Проверяю…'; msg.style.color='#6B7684';
+      fetch('/captcha', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({captcha_id: cid, code: code, run_id: rid})
+      }).then(function(r){ return r.json(); }).then(function(d){
+        if(d.ok){
+          msg.textContent = d.message || 'Код принят, обновляю результаты…';
+          msg.style.color = '#1E8E4E';
+          // Переходим на страницу результата: остальные капчи отрисуются заново
+          setTimeout(function(){ location.href = d.redirect || '/'; }, 900);
+        } else {
+          msg.textContent = d.error || 'Не удалось принять код';
+          msg.style.color = '#C62828';
+          btn.disabled = false;
+          if (d.image_b64) {
+            var im = box.querySelector('img');
+            if (im) { im.src = 'data:image/png;base64,' + d.image_b64; }
+          }
+          inp.value = '';
+        }
+      }).catch(function(e){
+        msg.textContent = 'Ошибка связи с сервером';
+        msg.style.color = '#C62828';
+        btn.disabled = false;
+      });
+    });
+    inp.addEventListener('keydown', function(e){ if(e.key==='Enter'){ btn.click(); } });
+  });
+})();
+'@
+
+    return Get-PageShell -Title 'Результат проверки' -BodyHtml ([string]::Join("`n", $parts.ToArray())) -ExtraScript $js
+}
+
+# ---------------------------------------------------------------- HTTP
+
+function Get-BytesIndex {
+    param([byte[]]$Haystack, [byte[]]$Needle)
+    $limit = $Haystack.Length - $Needle.Length
+    for ($i = 0; $i -le $limit; $i++) {
+        $ok = $true
+        for ($j = 0; $j -lt $Needle.Length; $j++) {
+            if ($Haystack[$i + $j] -ne $Needle[$j]) { $ok = $false; break }
+        }
+        if ($ok) { return $i }
+    }
+    return -1
+}
+
+function Read-HttpRequest {
+    param([System.IO.Stream]$Stream)
+    $buffer = New-Object byte[] 16384
+    $headerEndMark = [byte[]](13, 10, 13, 10)
+    $ms = New-Object System.IO.MemoryStream
+    $headerEnd = -1
+    try { $Stream.ReadTimeout = 30000 } catch { }
+
+    while ($headerEnd -lt 0) {
+        $n = $Stream.Read($buffer, 0, $buffer.Length)
+        if ($n -le 0) { break }
+        $ms.Write($buffer, 0, $n)
+        $headerEnd = Get-BytesIndex -Haystack $ms.ToArray() -Needle $headerEndMark
+        if ($ms.Length -gt (4 * 1024 * 1024)) { break }
+    }
+
+    $all = $ms.ToArray()
+    if ($headerEnd -lt 0) { return $null }
+
+    $headerText = [System.Text.Encoding]::ASCII.GetString($all, 0, $headerEnd)
+    $lines = $headerText -split "`r`n"
+    $requestLine = ''
+    if ($lines.Length -gt 0) { $requestLine = $lines[0] }
+
+    $headers = @{}
+    for ($i = 1; $i -lt $lines.Length; $i++) {
+        $ln = $lines[$i]
+        if ([string]::IsNullOrWhiteSpace($ln)) { continue }
+        $idx = $ln.IndexOf(':')
+        if ($idx -gt 0) {
+            $headers[$ln.Substring(0, $idx).Trim().ToLower()] = $ln.Substring($idx + 1).Trim()
+        }
+    }
+
+    $contentLength = 0
+    if ($headers.ContainsKey('content-length')) {
+        $parsed = 0
+        if ([int]::TryParse([string]$headers['content-length'], [ref]$parsed)) { $contentLength = $parsed }
+    }
+
+    $bodyStart = $headerEnd + 4
+    $already = [Math]::Max(0, $all.Length - $bodyStart)
+    $bodyMs = New-Object System.IO.MemoryStream
+    if ($already -gt 0) { $bodyMs.Write($all, $bodyStart, $already) }
+    while ($bodyMs.Length -lt $contentLength) {
+        $need = [int]([Math]::Min($buffer.Length, $contentLength - $bodyMs.Length))
+        if ($need -le 0) { break }
+        $n = $Stream.Read($buffer, 0, $need)
+        if ($n -le 0) { break }
+        $bodyMs.Write($buffer, 0, $n)
+    }
+
+    return @{
+        RequestLine = $requestLine
+        Headers     = $headers
+        Body        = [System.Text.Encoding]::UTF8.GetString($bodyMs.ToArray())
+    }
+}
+
+function Send-HttpResponse {
+    param(
+        [System.IO.Stream]$Stream,
+        [int]$Status = 200,
+        [string]$StatusText = 'OK',
+        [string]$ContentType = 'text/html',
+        [byte[]]$Body = $null,
+        [hashtable]$ExtraHeaders = @{}
+    )
+    if ($null -eq $Body) { $Body = New-Object byte[] 0 }
+    $head = "HTTP/1.1 $Status $StatusText`r`n" +
+            "Content-Type: $ContentType; charset=utf-8`r`n" +
+            "Content-Length: $($Body.Length)`r`n" +
+            "Cache-Control: no-store, must-revalidate`r`n"
+    foreach ($k in $ExtraHeaders.Keys) { $head += ($k + ': ' + $ExtraHeaders[$k] + "`r`n") }
+    $head += "Connection: close`r`n`r`n"
+    $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+    $Stream.Write($headBytes, 0, $headBytes.Length)
+    if ($Body.Length -gt 0) { $Stream.Write($Body, 0, $Body.Length) }
+    $Stream.Flush()
+}
+
+function Send-Html {
+    param([System.IO.Stream]$Stream, [string]$Html, [int]$Status = 200, [string]$StatusText = 'OK')
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Html)
+    Send-HttpResponse -Stream $Stream -Status $Status -StatusText $StatusText -ContentType 'text/html' -Body $bytes
+}
+
+function Read-FormBody {
+    param([string]$Body)
+    $data = @{}
+    if ([string]::IsNullOrEmpty($Body)) { return $data }
+    foreach ($pair in ($Body -split '&')) {
+        if ([string]::IsNullOrEmpty($pair)) { continue }
+        $eq = $pair.IndexOf('=')
+        if ($eq -lt 0) { $key = $pair; $val = '' } else { $key = $pair.Substring(0, $eq); $val = $pair.Substring($eq + 1) }
+        $key = [System.Uri]::UnescapeDataString($key.Replace('+', ' '))
+        $val = [System.Uri]::UnescapeDataString($val.Replace('+', ' '))
+        $data[$key] = $val
+    }
+    return $data
+}
+
+function Test-FormInput {
+    param([hashtable]$Form)
+    $mode = [string]$Form['mode']
+    $inn = ([string]$Form['inn']).Trim() -replace '\s', ''
+    $fio = ([string]$Form['fio']).Trim()
+    $birth = ([string]$Form['birth']).Trim()
+
+    # ИНН, если заполнен, проверяем в любом режиме
+    if ($inn -ne '') {
+        if ($inn -notmatch '^\d+$') { return 'ИНН должен состоять только из цифр.' }
+        if ($inn.Length -ne 10 -and $inn.Length -ne 12) {
+            return 'ИНН бывает из 10 цифр (организация) или 12 (ИП, физлицо).'
+        }
+    }
+
+    if ($mode -eq 'inn') {
+        if ($inn -eq '') { return 'Введите ИНН.' }
+    } else {
+        if ($fio -eq '') { return 'Введите ФИО.' }
+        if (($fio -split '\s+').Count -lt 2) { return 'Введите хотя бы фамилию и имя.' }
+        if ($mode -eq 'birth' -and $birth -eq '' -and $inn -eq '') {
+            return 'Введите дату рождения или ИНН.'
+        }
+    }
+    return ''
+}
+
+function ConvertTo-PersonFromForm {
+    param([hashtable]$Form)
+    $mode = [string]$Form['mode']
+    $fio = ([string]$Form['fio']).Trim()
+    $parts = @()
+    if (-not [string]::IsNullOrEmpty($fio)) { $parts = @($fio -split '\s+' | Where-Object { $_ -ne '' }) }
+
+    $person = @{
+        last_name   = $(if ($parts.Count -ge 1) { $parts[0] } else { '' })
+        first_name  = $(if ($parts.Count -ge 2) { $parts[1] } else { '' })
+        middle_name = $(if ($parts.Count -ge 3) { ($parts[2..($parts.Count - 1)] -join ' ') } else { '' })
+        birth_date  = ''
+        inn         = ''
+        region_id   = ''
+    }
+
+    # ИНН берём всегда, если заполнен: он расширяет проверку в любом режиме
+    $innValue = ([string]$Form['inn']).Trim() -replace '\s', ''
+    if (-not [string]::IsNullOrEmpty($innValue)) { $person['inn'] = $innValue }
+
+    # Дату рождения берём в любом режиме, кроме "только ИНН"
+    if ($mode -ne 'inn') {
+        $birth = ([string]$Form['birth']).Trim()
+        if (-not [string]::IsNullOrEmpty($birth)) {
+            $bd = ConvertTo-DateRu $birth
+            if ([string]::IsNullOrEmpty($bd)) { $bd = $birth }
+            $person['birth_date'] = $bd
+        }
+    }
+    return $person
+}
+
+# ---------------------------------------------------------------- состояние
+
+# Последний результат по id: нужен, чтобы после ввода капчи обновить страницу
+# и чтобы отдать полный отчёт по ссылке.
+$script:Runs = @{}
+$script:ReportFiles = @{}
+
+function Remove-OldRuns {
+    <# Держит хранилища в памяти под контролем.
+       Логика: ReportFiles - это подмножество Runs. Всё, чего нет в Runs,
+       в ReportFiles держать незачем.
+
+       Такой подход надёжнее поштучного удаления: не важно, в каком порядке
+       вызывающие функции добавляют записи, лишнее всё равно уйдёт. #>
+    param([int]$Keep = 20)
+
+    # 1. Обрезаем Runs до лимита: удаляем самые старые по порядку добавления
+    if ($script:Runs.Count -gt $Keep) {
+        $keys = @($script:Runs.Keys)
+        $excess = $script:Runs.Count - $Keep
+        for ($i = 0; $i -lt $excess; $i++) {
+            [void]$script:Runs.Remove($keys[$i])
+        }
+    }
+
+    # 2. Чистим ReportFiles от того, чему больше нет пары в Runs
+    #    (плюс страховка на случай, если RunId есть только в ReportFiles)
+    foreach ($k in @($script:ReportFiles.Keys)) {
+        if (-not $script:Runs.ContainsKey($k)) {
+            [void]$script:ReportFiles.Remove($k)
+        }
+    }
+}
+
+function Save-RunState {
+    <# Сохраняет состояние прогона: человека, реквизиты и изменяемый список результатов.
+       Именно список, а не готовый результат: после ввода капчи один источник
+       заменяется, и риск пересчитывается заново. #>
+    param([string]$RunId, $Person, $Requisites, $Results, [string]$ReportPath = '')
+
+    $script:Runs[$RunId] = @{
+        Person     = $Person
+        Requisites = $Requisites
+        Results    = $Results
+        Started    = (Get-Date)
+        ReportPath = $ReportPath
+    }
+
+    Remove-OldRuns -Keep 20
+}
+
+function Recompute-RunState {
+    <# Пересобирает результат из сохранённого состояния: пересчитывает риск
+       и сводку. Нужно после того, как капча решена и один источник обновился. #>
+    param([string]$RunId)
+
+    $st = $null
+    if ($script:Runs.ContainsKey($RunId)) { $st = $script:Runs[$RunId] }
+    if ($null -eq $st) { return $null }
+
+    $risk = Get-RiskScore -Results $st.Results
+    if ($st.Requisites -ne $null -and $st.Requisites.HasAlarm) {
+        $risk.Risk = 'ВЫСОКИЙ'
+        $risk.Reasons += 'реквизиты некорректны - проверка недостоверна'
+    }
+    $summary = New-CheckSummary -Person $st.Person -Risk $risk -Results $st.Results -Requisites $st.Requisites
+
+    return [pscustomobject]@{
+        Person      = $st.Person
+        Mode        = (Get-CheckMode $st.Person)
+        Started     = $st.Started
+        ElapsedSec  = [Math]::Round(((Get-Date) - $st.Started).TotalSeconds, 1)
+        Requisites  = $st.Requisites
+        Results     = $st.Results
+        Risk        = $risk
+        Summary     = $summary
+        NeedCaptcha = @($st.Results | Where-Object { $_.Status -eq 'captcha' })
+    }
+}
+
+function Save-RunReport {
+    <# Сохраняет HTML-отчёт по состоянию прогона и возвращает путь.
+       Вызывается и при первой проверке, и после каждой решённой капчи,
+       чтобы файл всегда отражал актуальную картину. #>
+    param([string]$RunId, $Result)
+
+    try {
+        $outDir = Join-Path $root 'out'
+        if (-not (Test-Path -LiteralPath $outDir)) {
+            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        }
+        $who = Get-FullName $Result.Person
+        if ([string]::IsNullOrEmpty($who)) {
+            $inn = ''
+            if ($Result.Person.ContainsKey('inn')) { $inn = [string]$Result.Person['inn'] }
+            $who = $inn
+        }
+        $safe = [regex]::Replace($who, '[\\/:*?"<>|]', '_')
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+        $fname = 'АНТИРИСК_' + $safe + '_' + $stamp + '.html'
+        $fpath = Join-Path $outDir $fname
+
+        [void](Save-HtmlReport -Result $Result -OutputPath $fpath)
+        $script:ReportFiles[$RunId] = $fpath
+        # Подчищаем: ReportFiles не должен обгонять Runs
+        Remove-OldRuns -Keep 20
+        # Автоочистка отчётов старше 14 дней
+        $cutoff = (Get-Date).AddDays(-14)
+        Get-ChildItem -LiteralPath $outDir -Filter '*.html' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt $cutoff } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        return $fpath
+    } catch {
+        Write-Host ('   Не удалось сохранить отчёт: ' + $_.Exception.Message) -ForegroundColor Yellow
+        return ''
+    }
+}
+
+function New-RunId {
+    return [guid]::NewGuid().ToString('N').Substring(0, 12)
+}
+
+# ---------------------------------------------------------------- сервер
+
+function Test-PortFree {
+    param([int]$Port)
+    $probe = $null
+    try {
+        $probe = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
+        $probe.Start()
+        return $true
+    } catch { return $false } finally {
+        if ($probe -ne $null) { try { $probe.Stop() } catch { } }
+    }
+}
+
+function Find-FreePort {
+    param([int]$Preferred = 0)
+    if ($Preferred -gt 0) { return $Preferred }
+    for ($p = 8787; $p -le 8799; $p++) { if (Test-PortFree -Port $p) { return $p } }
+    return 8799
+}
+
+$listener = $null
+$activePort = 0
+try {
+    $activePort = Find-FreePort -Preferred $Port
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $activePort)
+    $listener.Start()
+} catch {
+    Write-Host ''
+    Write-Host '  Не удалось открыть локальный порт для формы.' -ForegroundColor Red
+    Write-Host ('  ' + $_.Exception.Message)
+    Write-Host '  Попробуйте другой порт: .\launcher.ps1 -Port 9100'
+    Write-Host ''
+    Read-Host 'Нажмите Enter, чтобы закрыть'
+    exit 1
+}
+
+$url = "http://127.0.0.1:$activePort/"
+
+Write-Host ''
+Write-Host '  ============================================================' -ForegroundColor DarkGray
+Write-Host '   ПРОВЕРКА КОНТРАГЕНТА - веб-форма' -ForegroundColor White
+Write-Host ('   версия ' + $ScriptVersion) -ForegroundColor DarkGray
+Write-Host '  ============================================================' -ForegroundColor DarkGray
+Write-Host ''
+Write-Host ('   Адрес формы:  ' + $url) -ForegroundColor Cyan
+Write-Host ''
+Write-Host '   Проверяются: Росфинмониторинг, иноагенты, ФССП, банкротство.' -ForegroundColor DarkGray
+Write-Host '   Остальные источники - отдельными блоками со ссылками.' -ForegroundColor DarkGray
+Write-Host ''
+Write-Host '   Чтобы закрыть форму - закройте это окно или нажмите Ctrl+C.' -ForegroundColor DarkGray
+Write-Host ''
+
+# тихая проверка обновлений
+if (-not $NoUpdateCheck -and (Test-Path -LiteralPath $updateFolder)) {
+    $rf = Join-Path $updateFolder 'launcher.ps1'
+    if (Test-Path -LiteralPath $rf) {
+        $rt = $null
+        try { $rt = [System.IO.File]::ReadAllText($rf) } catch { }
+        $rv = Get-VersionFromText $rt
+        if ($rv) {
+            $c = $null; $r2 = $null
+            try { $c = [version]$ScriptVersion } catch { }
+            try { $r2 = [version]$rv } catch { }
+            if ($c -ne $null -and $r2 -ne $null -and $r2 -gt $c) {
+                Write-Host ('   Доступна версия ' + $rv + ' (у вас ' + $ScriptVersion + ').') -ForegroundColor Cyan
+                Write-Host '   Обновить: .\launcher.ps1 -Update' -ForegroundColor Cyan
+                Write-Host ''
+            }
+        }
+    }
+}
+
+# тихая интернет-проверка обновлений через GitHub (если настроен UpdateUrl)
+if (-not $NoUpdateCheck -and -not [string]::IsNullOrWhiteSpace($UpdateUrl)) {
+    $remoteInfo = Get-RemoteVersionJson -Url $UpdateUrl
+    if ($remoteInfo.Ok -and -not [string]::IsNullOrWhiteSpace($remoteInfo.Version)) {
+        $c = $null; $r2 = $null
+        try { $c = [version]$ScriptVersion } catch { }
+        try { $r2 = [version]$remoteInfo.Version } catch { }
+        if ($c -ne $null -and $r2 -ne $null -and $r2 -gt $c) {
+            Write-Host ''
+            Write-Host ('   Доступна версия ' + $remoteInfo.Version + ' (у вас ' + $ScriptVersion + ').') -ForegroundColor Cyan
+            Write-Host '   Обновить: .\launcher.ps1 -Update' -ForegroundColor Cyan
+            Write-Host ''
+        }
+    }
+}
+
+if (-not $NoBrowser) {
+    try { Start-Process $url } catch { Write-Host '   Браузер не открылся сам - скопируйте адрес выше.' -ForegroundColor Yellow }
+}
+
+while ($true) {
+    $client = $null
+    try { $client = $listener.AcceptTcpClient() } catch { break }
+
+    $stream = $null
+    try {
+        $client.ReceiveTimeout = 30000
+        $client.SendTimeout = 180000
+        $stream = $client.GetStream()
+
+        $req = Read-HttpRequest -Stream $stream
+        if ($null -eq $req) { continue }
+
+        $line = [string]$req.RequestLine
+        $parts = $line -split ' '
+        $method = 'GET'; $target = '/'
+        if ($parts.Length -ge 1) { $method = $parts[0].ToUpper() }
+        if ($parts.Length -ge 2) { $target = $parts[1] }
+        $routePath = $target
+        $qpos = $routePath.IndexOf('?')
+        if ($qpos -ge 0) { $routePath = $routePath.Substring(0, $qpos) }
+
+        Write-Host ('   ' + $method + ' ' + $target) -ForegroundColor DarkGray
+
+        # --- главная
+        if ($routePath -eq '/favicon.ico') {
+            Send-HttpResponse -Stream $stream -Status 204 -StatusText 'No Content' -ContentType 'image/x-icon' -Body (New-Object byte[] 0)
+        }
+        elseif ($method -eq 'GET' -and $routePath -eq '/') {
+            Send-Html -Stream $stream -Html (Get-FormPage)
+        }
+        elseif ($method -eq 'GET' -and $routePath -eq '/health') {
+            Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes('{"status":"ok","version":"' + $ScriptVersion + '"}'))
+        }
+        # --- правовая информация
+        elseif ($method -eq 'GET' -and $routePath -eq '/legal') {
+            Send-Html -Stream $stream -Html (Get-LegalPage)
+        }
+        # --- проверка
+        elseif ($method -eq 'POST' -and $routePath -eq '/check') {
+            $form = Read-FormBody ([string]$req.Body)
+            $err = Test-FormInput -Form $form
+            if ($err -ne '') {
+                Send-Html -Stream $stream -Html (Get-FormPage -ErrorMessage $err -Values $form)
+            } else {
+                $person = ConvertTo-PersonFromForm -Form $form
+                try {
+                    $result = Invoke-ContractorCheck -Person $person
+                } catch {
+                    Send-Html -Stream $stream -Html (Get-FormPage -ErrorMessage ('Ошибка проверки: ' + $_.Exception.Message) -Values $form)
+                    continue
+                }
+
+                # Запоминаем состояние: после капчи будем пересобирать результат
+                $runId = New-RunId
+                Save-RunState -RunId $runId -Person $person -Requisites $result.Requisites -Results $result.Results
+
+                # Отчёт пишем сразу, но после каждой капчи перезапишем тем же путём:
+                # в папке out не должно появляться по файлу на каждый ввод кода.
+                $fpath = Save-RunReport -RunId $runId -Result $result
+                $reportUrl = ''
+                if (-not [string]::IsNullOrEmpty($fpath)) { $reportUrl = '/report?id=' + $runId }
+
+                Send-Html -Stream $stream -Html (Get-ResultPage -Result $result -ReportUrl $reportUrl -RunId $runId)
+            }
+        }
+        # --- капча
+        elseif ($method -eq 'POST' -and $routePath -eq '/captcha') {
+            $payload = $null
+            try { $payload = ConvertFrom-Json -InputObject ([string]$req.Body) -ErrorAction Stop } catch { }
+
+            if ($payload -eq $null -or [string]::IsNullOrEmpty([string]$payload.captcha_id)) {
+                Send-HttpResponse -Stream $stream -ContentType 'application/json' `
+                    -Body ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Не передан идентификатор капчи"}'))
+            } else {
+                $cid = [string]$payload.captcha_id
+                $code = [string]$payload.code
+
+                $res = Resolve-FsspCaptcha -CaptchaId $cid -Code $code
+
+                if ($res.Status -eq 'captcha') {
+                    $img = ''
+                    if ($res.Extra -ne $null -and $res.Extra.ContainsKey('ImageB64')) { $img = [string]$res.Extra['ImageB64'] }
+                    $json = '{"ok":false,"error":"' + $res.Detail.Replace('"', '\"') + '","image_b64":"' + $img + '"}'
+                    Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+                } elseif ($res.Status -eq 'error') {
+                    $json = '{"ok":false,"error":"' + $res.Detail.Replace('"', '\"') + '"}'
+                    Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+                } else {
+                    # Код принят: заменяем результат этого источника в сохранённом состоянии
+                    $runId = [string]$payload.run_id
+                    $updated = $false
+                    if (-not [string]::IsNullOrEmpty($runId) -and $script:Runs.ContainsKey($runId)) {
+                        $st = $script:Runs[$runId]
+                        $newList = New-Object System.Collections.ArrayList
+                        foreach ($item in $st.Results) {
+                            # Меняем только ту запись, чья капча была решена
+                            if ($item.Status -eq 'captcha' -and
+                                $item.Extra -ne $null -and
+                                $item.Extra.ContainsKey('CaptchaId') -and
+                                [string]$item.Extra['CaptchaId'] -eq $cid) {
+                                [void]$newList.Add($res)
+                            } else {
+                                [void]$newList.Add($item)
+                            }
+                        }
+                        $st.Results = $newList
+                        $script:Runs[$runId] = $st
+                        $updated = $true
+
+                        # Пересчитываем риск и перезаписываем отчёт
+                        $fresh = Recompute-RunState -RunId $runId
+                        if ($fresh -ne $null) {
+                            $rep = Save-RunReport -RunId $runId -Result $fresh
+                        }
+                    }
+
+                    # Остались ещё капчи?
+                    $left = 0
+                    if (-not [string]::IsNullOrEmpty($runId) -and $script:Runs.ContainsKey($runId)) {
+                        $left = @($script:Runs[$runId].Results | Where-Object { $_.Status -eq 'captcha' }).Count
+                    }
+
+                    $msg = $res.Detail
+                    if ($left -gt 0) { $msg = $res.Detail + '. Осталось капч: ' + $left }
+                    $redirect = '/'
+                    if (-not [string]::IsNullOrEmpty($runId)) { $redirect = '/result?id=' + $runId }
+
+                    $json = '{"ok":true,"message":"' + $msg.Replace('"', '\"') + '","redirect":"' + $redirect + '","left":' + $left + '}'
+                    Send-HttpResponse -Stream $stream -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+                }
+            }
+        }
+        # --- страница результата по id (после капчи возвращаемся сюда)
+        elseif ($method -eq 'GET' -and $routePath -eq '/result') {
+            $query = ''
+            $sp = $target.IndexOf('?')
+            if ($sp -ge 0) {
+                $rest = $target.Substring($sp + 1)
+                $sp2 = $rest.IndexOf(' ')
+                if ($sp2 -ge 0) { $rest = $rest.Substring(0, $sp2) }
+                $query = $rest
+            }
+            $q = Read-FormBody $query
+            $rid = [string]$q['id']
+
+            $fresh = $null
+            if (-not [string]::IsNullOrEmpty($rid)) { $fresh = Recompute-RunState -RunId $rid }
+
+            if ($null -eq $fresh) {
+                Send-Html -Stream $stream -Html '<h1>Результат не найден</h1><p>Возможно, сервер был перезапущен. <a href="/">Начните проверку заново</a>.</p>' -Status 404 -StatusText 'Not Found'
+            } else {
+                $rUrl = ''
+                if ($script:ReportFiles.ContainsKey($rid)) { $rUrl = '/report?id=' + $rid }
+                Send-Html -Stream $stream -Html (Get-ResultPage -Result $fresh -ReportUrl $rUrl -RunId $rid)
+            }
+        }
+        # --- отчёт
+        elseif ($method -eq 'GET' -and $routePath -eq '/report') {
+            $query = ''
+            $sp = $target.IndexOf('?')
+            if ($sp -ge 0) {
+                $rest = $target.Substring($sp + 1)
+                $sp2 = $rest.IndexOf(' ')
+                if ($sp2 -ge 0) { $rest = $rest.Substring(0, $sp2) }
+                $query = $rest
+            }
+            $q = Read-FormBody $query
+            $id = [string]$q['id']
+            $download = [string]$q['download']
+
+            $fpath = $null
+            if (-not [string]::IsNullOrEmpty($id) -and $script:ReportFiles.ContainsKey($id)) { $fpath = $script:ReportFiles[$id] }
+
+            if ($null -eq $fpath -or -not (Test-Path -LiteralPath $fpath)) {
+                Send-Html -Stream $stream -Html '<h1>Отчёт не найден</h1><p><a href="/">На главную</a></p>' -Status 404 -StatusText 'Not Found'
+                continue
+            }
+
+            # download=1 - отдаём PDF (карта рисков). Без параметра - HTML как раньше.
+            if ($download -eq '1') {
+                $pdfPath = [System.IO.Path]::ChangeExtension($fpath, '.pdf')
+
+                # PDF печатаем при первом запросе и переиспользуем, если уже есть
+                if (-not (Test-Path -LiteralPath $pdfPath)) {
+                    Write-Host '   Печатаю PDF-отчёт...' -ForegroundColor DarkGray
+                    $pr = Save-HtmlToPdf -HtmlPath $fpath -PdfPath $pdfPath -TimeoutSec 60
+                    if (-not $pr.Ok) {
+                        Write-Host ('   PDF не создан: ' + $pr.Error) -ForegroundColor Yellow
+                    }
+                }
+
+                if (Test-Path -LiteralPath $pdfPath) {
+                    $bytes = [System.IO.File]::ReadAllBytes($pdfPath)
+                    $fname = [System.IO.Path]::GetFileName($pdfPath)
+                    Send-HttpResponse -Stream $stream -ContentType 'application/pdf' -Body $bytes `
+                        -ExtraHeaders @{ 'Content-Disposition' = ('attachment; filename*=UTF-8''''{0}''' -f [System.Uri]::EscapeDataString($fname)) }
+                    continue
+                }
+
+                # PDF не получился - отдаём HTML, чтобы кнопка не была мёртвой
+                Write-Host '   Отдаю HTML вместо PDF (PDF недоступен)' -ForegroundColor Yellow
+                $bytes = [System.IO.File]::ReadAllBytes($fpath)
+                Send-HttpResponse -Stream $stream -ContentType 'text/html' -Body $bytes `
+                    -ExtraHeaders @{ 'Content-Disposition' = ('attachment; filename*=UTF-8''''{0}''' -f [System.Uri]::EscapeDataString([System.IO.Path]::GetFileName($fpath))) }
+                continue
+            }
+
+            $bytes = [System.IO.File]::ReadAllBytes($fpath)
+            Send-HttpResponse -Stream $stream -ContentType 'text/html' -Body $bytes
+        }
+        else {
+            Send-Html -Stream $stream -Html '<h1>404</h1><p><a href="/">На главную</a></p>' -Status 404 -StatusText 'Not Found'
+        }
+    } catch {
+        Write-Host ('   Ошибка обработки запроса: ' + $_.Exception.Message) -ForegroundColor Yellow
+    } finally {
+        if ($stream -ne $null) { try { $stream.Dispose() } catch { } }
+        if ($client -ne $null) { try { $client.Close() } catch { } }
+    }
+}
+
+if ($listener -ne $null) { try { $listener.Stop() } catch { } }
+Write-Host ''
+Write-Host '   Форма закрыта.' -ForegroundColor DarkGray

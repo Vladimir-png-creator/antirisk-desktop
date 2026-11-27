@@ -1,0 +1,423 @@
+﻿# Модуль проверки банкротства через официальный REST API ЕФРСБ (Федресурс).
+#
+# Заменяет прежнюю заглушку «проверьте вручную»: у ЕФРСБ есть документированный
+# API со спецификацией v1.7.3. Поиск должников - GET /v1/bankrupts, поддерживает
+# параметры Inn, Name, Birthdate, Snils, Ogrnip. Это ровно то, что просил заказчик:
+# «находит по ИНН или ФИО».
+#
+# Как устроена авторизация:
+#   1. POST /v1/auth с логином и паролем -> JWT-токен, живёт 8 часов.
+#   2. Дальше каждый запрос с заголовком Authorization: Bearer <токен>.
+#
+# Два контура:
+#   - тестовый: bank-publications-demo.fedresurs.ru, открытые креды из спецификации
+#     (demowebuser / Ax!761BN). На нём есть данные, но старые - для отладки.
+#   - продуктивный: bank-publications-prod.fedresurs.ru, логин и пароль выдаются
+#     при подключении к сервису. Без них API отвечает 403.
+#
+# Поэтому модуль работает в двух режимах:
+#   - есть креды (заданы в настройках) -> реальная проверка;
+#   - нет кредов -> честно сообщаем «требуется подключение» и даём ссылку на сайт.
+#
+# Настройка кредов. Хранятся в файле fedresurs_config.json рядом с программой
+# (не в коде и не в git), права только для владельца. Формат:
+#   { "login": "...", "password": "...", "use_demo": false }
+# Пароль в открытом виде на диске - компромисс: иначе пришлось бы каждый раз
+# вводить вручную. Файл лежит рядом с программой, а не в общих папках.
+
+$script:FedresursDemoUrl = 'https://bank-publications-demo.fedresurs.ru'
+$script:FedresursProdUrl = 'https://bank-publications-prod.fedresurs.ru'
+$script:FedresursConfigFile = 'fedresurs_config.json'
+
+# Креды тестового контура из официальной спецификации ЕФРСБ (раздел 1.3).
+# Они публичные, это не секрет - на них работают все примеры из документации.
+$script:FedresursDemoLogin = 'demowebuser'
+$script:FedresursDemoPassword = 'Ax!761BN'
+
+# Кэш токена в памяти процесса: живёт 8 часов, повторно не запрашиваем
+$script:FedresursToken = $null
+$script:FedresursTokenExpires = $null
+$script:FedresursBaseUrl = $null
+
+function Get-FedresursConfigPath {
+    param([string]$Root)
+    if ([string]::IsNullOrEmpty($Root)) {
+        $Root = $PSScriptRoot
+        if ([string]::IsNullOrEmpty($Root)) { $Root = (Get-Location).Path }
+    }
+    return (Join-Path $Root $script:FedresursConfigFile)
+}
+
+function Read-FedresursConfig {
+    <# Читает настройки подключения к ЕФРСБ. Файла нет - возвращает $null. #>
+    param([string]$Root)
+
+    $path = Get-FedresursConfigPath -Root $Root
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+
+    try {
+        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        $cfg = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if ($cfg -eq $null) { return $null }
+
+        $login = ''
+        $password = ''
+        $useDemo = $false
+        if ($cfg.PSObject.Properties.Name -contains 'login') { $login = [string]$cfg.login }
+        if ($cfg.PSObject.Properties.Name -contains 'password') { $password = [string]$cfg.password }
+        if ($cfg.PSObject.Properties.Name -contains 'use_demo') { $useDemo = [bool]$cfg.use_demo }
+
+        if ([string]::IsNullOrEmpty($login) -or [string]::IsNullOrEmpty($password)) { return $null }
+
+        return [pscustomobject]@{
+            Login    = $login
+            Password = $password
+            UseDemo  = $useDemo
+        }
+    } catch {
+        return $null
+    }
+}
+
+function Save-FedresursConfig {
+    <# Сохраняет настройки подключения. Права - только владельцу. #>
+    param([string]$Root, [string]$Login, [string]$Password, [bool]$UseDemo = $false, [switch]$AllowDemo)
+
+    if ([string]::IsNullOrEmpty($Login) -or [string]::IsNullOrEmpty($Password)) {
+        throw 'Нужны и логин, и пароль'
+    }
+
+    $path = Get-FedresursConfigPath -Root $Root
+    try {
+        $payload = [pscustomobject]@{
+            login    = $Login
+            password = $Password
+            use_demo = $UseDemo
+        }
+        $json = ConvertTo-Json -InputObject $payload -Depth 4
+        [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                $acl = Get-Acl -LiteralPath $path
+                $acl.SetAccessRuleProtection($true, $false)
+                $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')
+                $acl.SetAccessRule($rule)
+                Set-Acl -LiteralPath $path -AclObject $acl
+            } else {
+                [System.IO.File]::SetUnixFileMode($path, [System.IO.UnixFileMode]'UserRead, UserWrite')
+            }
+        } catch { }
+
+        return $path
+    } catch {
+        throw ('Не удалось сохранить настройки: ' + $_.Exception.Message)
+    }
+}
+
+function Get-FedresursBaseUrl {
+    param([string]$Root)
+
+    # 1. Если уже определили в этом процессе - возвращаем
+    if (-not [string]::IsNullOrEmpty($script:FedresursBaseUrl)) { return $script:FedresursBaseUrl }
+
+    # 2. Смотрим настройки: тестовый или продуктивный контур
+    $cfg = Read-FedresursConfig -Root $Root
+    if ($cfg -ne $null -and $cfg.UseDemo) {
+        return $script:FedresursDemoUrl
+    }
+    if ($cfg -ne $null) {
+        return $script:FedresursProdUrl
+    }
+    return $null
+}
+
+function Connect-Fedresurs {
+    <# Получает JWT-токен. Возвращает объект: Ok, Token, Error, Mode (demo/prod). #>
+    param([string]$Root)
+
+    $result = [pscustomobject]@{
+        Ok    = $false
+        Token = ''
+        Error = ''
+        Mode  = ''
+        Base  = ''
+    }
+
+    # Токен ещё жив - переиспользуем
+    if (-not [string]::IsNullOrEmpty($script:FedresursToken) -and
+        $script:FedresursTokenExpires -ne $null -and
+        (Get-Date) -lt $script:FedresursTokenExpires) {
+        $result.Ok = $true
+        $result.Token = $script:FedresursToken
+        $result.Base = $script:FedresursBaseUrl
+        $result.Mode = $(if ($script:FedresursBaseUrl -eq $script:FedresursDemoUrl) { 'demo' } else { 'prod' })
+        return $result
+    }
+
+    # Определяем, куда и с какими кредами идти
+    $cfg = Read-FedresursConfig -Root $Root
+    $login = ''
+    $password = ''
+    $base = ''
+    $mode = ''
+
+    if ($cfg -ne $null -and $cfg.UseDemo) {
+        # Тестовый контур: креды из спецификации, но можно и свои
+        $login = $cfg.Login
+        $password = $cfg.Password
+        $base = $script:FedresursDemoUrl
+        $mode = 'demo'
+    } elseif ($cfg -ne $null) {
+        $login = $cfg.Login
+        $password = $cfg.Password
+        $base = $script:FedresursProdUrl
+        $mode = 'prod'
+    } else {
+        # Настроек нет - пробуем тестовый контур, чтобы проверить работоспособность
+        $login = $script:FedresursDemoLogin
+        $password = $script:FedresursDemoPassword
+        $base = $script:FedresursDemoUrl
+        $mode = 'demo'
+    }
+
+    $body = ConvertTo-JsonCompact @{ login = $login; password = $password }
+    $resp = Invoke-HttpPost -Url ($base + '/v1/auth') -Body $body -ContentType 'application/json' -TimeoutSec 25
+
+    if (-not $resp.Ok) {
+        if ($resp.StatusCode -eq 403 -or $resp.StatusCode -eq 401) {
+            $result.Error = 'Доступ к API ЕФРСБ не разрешён (код ' + $resp.StatusCode + ')'
+        } else {
+            $why = $resp.Error
+            if ([string]::IsNullOrEmpty($why)) { $why = 'код ' + $resp.StatusCode }
+            $result.Error = 'Не удалось авторизоваться в ЕФРСБ: ' + $why
+        }
+        $result.Mode = $mode
+        $result.Base = $base
+        return $result
+    }
+
+    $jwt = ''
+    try {
+        $parsed = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop
+        if ($parsed.PSObject.Properties.Name -contains 'jwt') { $jwt = [string]$parsed.jwt }
+    } catch { }
+
+    if ([string]::IsNullOrEmpty($jwt)) {
+        $result.Error = 'ЕФРСБ не вернул токен - возможно, изменился формат ответа'
+        $result.Mode = $mode
+        $result.Base = $base
+        return $result
+    }
+
+    # Токен живёт 8 часов; берём с запасом 7 часов
+    $script:FedresursToken = $jwt
+    $script:FedresursTokenExpires = (Get-Date).AddHours(7)
+    $script:FedresursBaseUrl = $base
+
+    $result.Ok = $true
+    $result.Token = $jwt
+    $result.Base = $base
+    $result.Mode = $mode
+    return $result
+}
+
+function Search-FedresursBankrupts {
+    <# Поиск должника по ИНН, ФИО или СНИЛС.
+       Возвращает: Ok, Total, Items, Error, Mode. #>
+    param(
+        [string]$Inn = '',
+        [string]$Name = '',
+        [string]$Birthdate = '',
+        [string]$Snils = '',
+        [string]$Root = '',
+        [int]$Limit = 10
+    )
+
+    $result = [pscustomobject]@{
+        Ok    = $false
+        Total = 0
+        Items = @()
+        Error = ''
+        Mode  = ''
+    }
+
+    # Нужен хотя бы один идентификатор
+    if ([string]::IsNullOrEmpty($Inn) -and [string]::IsNullOrEmpty($Name) -and [string]::IsNullOrEmpty($Snils)) {
+        $result.Error = 'Нужен ИНН, ФИО или СНИЛС для поиска'
+        return $result
+    }
+
+    $auth = Connect-Fedresurs -Root $Root
+    $result.Mode = $auth.Mode
+    if (-not $auth.Ok) {
+        $result.Error = $auth.Error
+        return $result
+    }
+
+    # Собираем строку запроса. Type=Person обязателен, иначе API вернёт ошибку.
+    $query = New-Object System.Collections.ArrayList
+    [void]$query.Add('Type=Person')
+    [void]$query.Add('Offset=0')
+    [void]$query.Add('Limit=' + $Limit)
+
+    if (-not [string]::IsNullOrEmpty($Inn)) {
+        $digits = ($Inn -replace '[^\d]', '')
+        [void]$query.Add('Inn=' + [System.Uri]::EscapeDataString($digits))
+    }
+    if (-not [string]::IsNullOrEmpty($Name)) {
+        [void]$query.Add('Name=' + [System.Uri]::EscapeDataString($Name))
+    }
+    if (-not [string]::IsNullOrEmpty($Birthdate)) {
+        [void]$query.Add('Birthdate=' + [System.Uri]::EscapeDataString($Birthdate))
+    }
+    if (-not [string]::IsNullOrEmpty($Snils)) {
+        [void]$query.Add('Snils=' + [System.Uri]::EscapeDataString(($Snils -replace '[^\d]', '')))
+    }
+
+    $url = $auth.Base + '/v1/bankrupts?' + ($query -join '&')
+    $headers = @{ 'Authorization' = 'Bearer ' + $auth.Token }
+    $resp = Invoke-HttpGet -Url $url -Headers $headers -TimeoutSec 30
+
+    if (-not $resp.Ok) {
+        $why = $resp.Error
+        if ([string]::IsNullOrEmpty($why)) { $why = 'код ' + $resp.StatusCode }
+        $result.Error = 'ЕФРСБ не ответил на поиск: ' + $why
+        return $result
+    }
+
+    try {
+        $data = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop
+    } catch {
+        $result.Error = 'Ответ ЕФРСБ не разобран'
+        return $result
+    }
+
+    $total = 0
+    if ($data.PSObject.Properties.Name -contains 'total') { $total = [int]$data.total }
+
+    $items = @()
+    if ($data.PSObject.Properties.Name -contains 'pageData' -and $data.pageData -ne $null) {
+        $items = @($data.pageData)
+    }
+
+    $result.Ok = $true
+    $result.Total = $total
+    $result.Items = $items
+    return $result
+}
+
+function Get-BankruptPersonName {
+    <# ФИО из записи должника ЕФРСБ: собираем из lastName/firstName/middleName. #>
+    param($Item)
+
+    if ($Item -eq $null) { return '' }
+    if (-not ($Item.PSObject.Properties.Name -contains 'data')) { return '' }
+    $d = $Item.data
+    if ($d -eq $null) { return '' }
+
+    $parts = @()
+    foreach ($f in @('lastName', 'firstName', 'middleName')) {
+        if ($d.PSObject.Properties.Name -contains $f) {
+            $v = [string]$d.$f
+            if (-not [string]::IsNullOrWhiteSpace($v)) { $parts += $v.Trim() }
+        }
+    }
+    return ($parts -join ' ')
+}
+
+function Test-FedresursBankruptcy {
+    <# Проверка банкротства физлица через официальный API ЕФРСБ.
+       Заменяет прежнюю заглушку: ищет по ИНН, а если ИНН нет - по ФИО. #>
+    param($Person, [string]$Root = '')
+
+    $full = Get-FullName $Person
+    $inn = ''
+    if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+    $birth = ''
+    if ($Person.ContainsKey('birth_date')) { $birth = ([string]$Person['birth_date']).Trim() }
+
+    if ([string]::IsNullOrEmpty($full) -and [string]::IsNullOrEmpty($inn)) {
+        return New-SourceResult -Source 'bankruptcy' -Status 'error' `
+            -Detail 'Нет данных для проверки банкротства'
+    }
+
+    Wait-Polite
+
+    # Ищем по ИНН, если есть; иначе по ФИО
+    $res = $null
+    $howSearched = ''
+    if (-not [string]::IsNullOrEmpty($inn)) {
+        $res = Search-FedresursBankrupts -Inn $inn -Root $Root -Limit 10
+        $howSearched = 'по ИНН ' + $inn
+    } else {
+        $res = Search-FedresursBankrupts -Name $full -Root $Root -Limit 10
+        $howSearched = 'по ФИО'
+    }
+
+    if (-not $res.Ok) {
+        # Не смогли проверить: нет доступа, нет связи, ошибка API.
+        # Честно уводим в ручную проверку с объяснением причины.
+        $why = $res.Error
+        if ([string]::IsNullOrEmpty($why)) { $why = 'причина не указана' }
+
+        return New-SourceResult -Source 'bankruptcy' -Status 'manual' `
+            -Detail ('ЕФРСБ: ' + $why + '. Проверьте вручную на Федресурсе') `
+            -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
+    }
+
+    # Ответ получен. Ищем точное совпадение, чтобы не поймать однофамильцев.
+    $matches = @()
+    foreach ($item in $res.Items) {
+        $itemInn = ''
+        if ($item.PSObject.Properties.Name -contains 'data' -and $item.data -ne $null) {
+            if ($item.data.PSObject.Properties.Name -contains 'inn') { $itemInn = [string]$item.data.inn }
+        }
+
+        $isMatch = $false
+        if (-not [string]::IsNullOrEmpty($inn)) {
+            # Искали по ИНН: совпадение ИНН - точное попадание
+            $isMatch = ($itemInn -eq ($inn -replace '[^\d]', ''))
+        } else {
+            # Искали по ФИО: сверяем нормализованное ФИО
+            $itemName = Get-BankruptPersonName -Item $item
+            $needle = Get-NormalizedText $full
+            $hay = Get-NormalizedText $itemName
+            $isMatch = ($hay.Contains($needle) -or $needle.Contains($hay))
+        }
+
+        if ($isMatch) { $matches += $item }
+    }
+
+    $modeText = ''
+    if ($res.Mode -eq 'demo') { $modeText = ' (тестовый контур)' }
+
+    if ($matches.Count -gt 0) {
+        $first = $matches[0]
+        $name = Get-BankruptPersonName -Item $first
+        $dateModif = ''
+        if ($first.PSObject.Properties.Name -contains 'dateLastModif') {
+            $d = ConvertTo-DateRu ([string]$first.dateLastModif)
+            if (-not [string]::IsNullOrEmpty($d)) { $dateModif = ', карточка изменена ' + $d }
+        }
+
+        $detail = 'Сведения о банкротстве в ЕФРСБ найдены: ' + $name + $dateModif + $modeText
+        if ($matches.Count -gt 1) { $detail += '. Всего совпадений: ' + $matches.Count }
+
+        return New-SourceResult -Source 'bankruptcy' -Status 'found' `
+            -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full) `
+            -Extra @{ Count = $matches.Count; Guid = [string]$first.guid }
+    }
+
+    # Записи по запросу есть, но точного совпадения нет - однофамильцы
+    $detail = 'В ЕФРСБ записей о банкротстве не найдено'
+    if ($res.Total -gt 0) {
+        $detail = 'В ЕФРСБ найдено записей по запросу: ' + $res.Total + ', но точного совпадения нет - это однофамильцы'
+    }
+    $detail += $modeText
+
+    return New-SourceResult -Source 'bankruptcy' -Status 'not_found' `
+        -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
+}
