@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.2.2'
+$ScriptVersion = '3.3.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -890,7 +890,7 @@ function Get-ResultPage {
             if ($x.Extra -ne $null -and $x.Extra.ContainsKey('Url2Title')) { $altTitle = [string]$x.Extra['Url2Title'] }
             if (-not [string]::IsNullOrEmpty($altUrl)) {
                 if ([string]::IsNullOrEmpty($altTitle)) { $altTitle = 'Альтернативный источник' }
-                $m += '<div style="margin-top:10px"><a class="btn small ghost" href="' + (ConvertTo-HtmlText $altUrl) + '" target="_blank" rel="noopener">' + (ConvertTo-HtmlText $altTitle) + '</a></div>'
+                $m += '<div style="margin-top:10px"><a class="btn small ghost" style="background:#FFF3E0;color:#7A4B00;border:1.5px solid var(--warn)" href="' + (ConvertTo-HtmlText $altUrl) + '" target="_blank" rel="noopener">' + (ConvertTo-HtmlText $altTitle) + '</a></div>'
                 $m += '<span class="url">' + (ConvertTo-HtmlText $altUrl) + '</span>'
             }
             $m += '</div>'
