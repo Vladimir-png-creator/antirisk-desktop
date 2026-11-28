@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.2.1'
+$ScriptVersion = '3.2.2'
 
 # ---------------------------------------------------------------- модули
 
@@ -418,6 +418,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .update-btn:disabled{opacity:.6;cursor:default}
 .update-msg{font-size:12px;color:var(--muted);text-align:right;min-height:16px}
 .update-msg.ok{color:var(--ok)} .update-msg.warn{color:#C77700} .update-msg.err{color:var(--bad)}
+.update-confirm{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.update-confirm .update-btn{padding:6px 12px}
+.update-confirm .update-btn.up-yes{background:#0b6cb8;color:#fff;border-color:#0b6cb8}
+.update-confirm .update-btn.up-yes:hover{background:#095a9a;border-color:#095a9a}
 
 /* ---------- страница результата ---------- */
 .alert{border-radius:var(--radius);padding:14px 16px;font-size:14px;margin-bottom:18px;line-height:1.5}
@@ -573,6 +577,10 @@ function Get-FormPage {
 
     <div class="update-float">
       <span class="update-msg" id="updateMsg"></span>
+      <span class="update-confirm" id="updateConfirm" style="display:none">
+        <button type="button" class="update-btn up-yes" id="updateGo">Скачать сейчас</button>
+        <button type="button" class="update-btn" id="updateLater">Позже</button>
+      </span>
       <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
     </div>
   </form>
@@ -632,29 +640,47 @@ function Get-FormPage {
     document.getElementById('wait').style.display='';
   });
 
-  // Кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ» в правом нижнем углу формы
+  // Кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ»: сначала только проверяем, затем спрашиваем — скачивать ли
   var updateBtn=document.getElementById('updateBtn');
   var updateMsg=document.getElementById('updateMsg');
+  var updateConfirm=document.getElementById('updateConfirm');
+  var updateGo=document.getElementById('updateGo');
+  var updateLater=document.getElementById('updateLater');
+  var pendingVersion=null;
+  function applyUpdate(){
+    updateConfirm.style.display='none';
+    updateBtn.disabled=true;
+    updateMsg.className='update-msg warn';
+    updateMsg.textContent='Доступна версия '+pendingVersion+'. Скачиваю…';
+    fetch('/update-apply',{method:'POST'}).then(function(r){return r.json();}).then(function(a){
+      if(a.ok){
+        updateMsg.className='update-msg ok';
+        updateMsg.textContent='Обновлено до '+pendingVersion+'. Перезапускаю…';
+        setTimeout(function(){ location.href='/health'; }, 2500);
+      } else {
+        updateMsg.className='update-msg err';
+        updateMsg.textContent=a.error||'Ошибка обновления.';
+        updateBtn.disabled=false;
+      }
+    }).catch(function(){
+      updateMsg.className='update-msg err';
+      updateMsg.textContent='Сеть недоступна при скачивании обновления.';
+      updateBtn.disabled=false;
+    });
+  }
   if(updateBtn){
     updateBtn.addEventListener('click',function(){
       updateBtn.disabled=true;
+      updateConfirm.style.display='none';
       updateMsg.className='update-msg';
       updateMsg.textContent='Проверяю обновления…';
       fetch('/update-check',{method:'POST'}).then(function(r){return r.json();}).then(function(j){
         if(j.ok && j.available){
+          pendingVersion=j.version;
           updateMsg.className='update-msg warn';
-          updateMsg.textContent='Доступна версия '+j.version+'. Скачиваю…';
-          return fetch('/update-apply',{method:'POST'}).then(function(r){return r.json();}).then(function(a){
-            if(a.ok){
-              updateMsg.className='update-msg ok';
-              updateMsg.textContent='Обновлено до '+j.version+'. Перезапускаю…';
-              setTimeout(function(){ location.href='/health'; }, 2500);
-            } else {
-              updateMsg.className='update-msg err';
-              updateMsg.textContent=a.error||'Ошибка обновления.';
-              updateBtn.disabled=false;
-            }
-          });
+          updateMsg.textContent='Доступна версия '+j.version+'. Скачать сейчас?';
+          updateConfirm.style.display='flex';
+          updateBtn.disabled=false;
         } else {
           updateMsg.className='update-msg ok';
           updateMsg.textContent=j.ok ? 'Версия актуальна ('+j.current+').' : (j.error||'Не удалось проверить.');
@@ -667,6 +693,14 @@ function Get-FormPage {
         updateBtn.disabled=false;
       });
     });
+    if(updateGo){ updateGo.addEventListener('click',applyUpdate); }
+    if(updateLater){
+      updateLater.addEventListener('click',function(){
+        updateConfirm.style.display='none';
+        updateMsg.className='update-msg warn';
+        updateMsg.textContent='Новая версия '+pendingVersion+' доступна. Нажмите «ПРОВЕРКА ОБНОВЛЕНИЙ», чтобы установить её позже.';
+      });
+    }
   }
 })();
 '@
