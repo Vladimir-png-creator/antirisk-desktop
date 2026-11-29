@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.3.0'
+$ScriptVersion = '3.4.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -187,7 +187,7 @@ function Restart-Launcher {
     param([string]$SelfPath)
     if ([string]::IsNullOrEmpty($SelfPath)) { return $false }
     $exe = Get-PowerShellExePath
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $SelfPath + '"'))
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $SelfPath + '"'))
     if ($Port -gt 0) { $argList += @('-Port', [string]$Port) }
     if ($NoBrowser) { $argList += '-NoBrowser' }
     try { Start-Process -FilePath $exe -ArgumentList $argList | Out-Null; return $true } catch { return $false }
@@ -416,6 +416,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .update-btn{background:#EAF3F9;color:var(--brand-dark);border:1px solid #C2DBEF;padding:8px 14px;font-size:12px;font-weight:700;letter-spacing:.03em;border-radius:8px;cursor:pointer;font-family:inherit;transition:.15s}
 .update-btn:hover{background:#D8E9F7}
 .update-btn:disabled{opacity:.6;cursor:default}
+.update-btn.shutdown-btn{background:#FDECEC;color:#8E1F1F;border-color:#F5C6C6;margin-top:8px}
+.update-btn.shutdown-btn:hover{background:#F9DADA}
 .update-msg{font-size:12px;color:var(--muted);text-align:right;min-height:16px}
 .update-msg.ok{color:var(--ok)} .update-msg.warn{color:#C77700} .update-msg.err{color:var(--bad)}
 .update-confirm{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
@@ -508,6 +510,7 @@ function Get-PageShell {
 </header>
 <div class="wrap">{{BODY}}</div>
 <footer class="site-foot">
+  <a class="legal-link" href="/about">Сведения о продукте</a>
   <a class="legal-link" href="/legal">Правовая информация</a>
   <span class="site-ver">{{VERSION}}</span>
 </footer>
@@ -582,6 +585,7 @@ function Get-FormPage {
         <button type="button" class="update-btn" id="updateLater">Позже</button>
       </span>
       <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
+      <button type="button" class="update-btn shutdown-btn" id="shutdownBtn">Завершить работу</button>
     </div>
   </form>
 </section>
@@ -702,6 +706,20 @@ function Get-FormPage {
       });
     }
   }
+
+  var shutdownBtn=document.getElementById('shutdownBtn');
+  if(shutdownBtn){
+    shutdownBtn.addEventListener('click',function(){
+      if(!confirm('Завершить работу программы?')){return;}
+      shutdownBtn.disabled=true;
+      shutdownBtn.textContent='Завершаю…';
+      // Отправляем как обычный POST-переход: сервер ответит «прощальной страницей»
+      // и заменит текущую вкладку, где можно нажать «Закрыть вкладку».
+      var f=document.createElement('form');
+      f.method='POST'; f.action='/shutdown'; f.style.display='none';
+      document.body.appendChild(f); f.submit();
+    });
+  }
 })();
 '@
 
@@ -727,6 +745,39 @@ function Get-LegalPage {
 </section>
 '@
     return Get-PageShell -Title 'Правовая информация' -BodyHtml $body
+}
+
+# ---------------------------------------------------------------- сведения о продукте
+
+function Get-AboutPage {
+    $body = @'
+<section class="search-block legal-page">
+  <h2 class="section-title">Сведения о продукте</h2>
+  <div class="about-ver">АНТИРИСК &nbsp;·&nbsp; ПРОВЕРКА КОНТРАГЕНТА</div>
+  <div class="about-ver-sub">Версия {{VERSION}}</div>
+  <div class="legal-txt">
+    <p>Программа «АНТИРИСК» проверяет контрагента — физическое лицо по публичным российским реестрам:
+    Росфинмониторинг, иностранные агенты, ФССП (исполнительные производства), банкротство и другие источники.
+    Итог проверки сводится в риск-оценку (низкий / средний / высокий) и отчёт.</p>
+    <p>Всё выполняется локально на этом компьютере. Данные никуда не отправляются: сервер слушает только
+    адрес 127.0.0.1, а часть закрытых капчей реестров показывается в форме для ручной проверки.</p>
+    <p>Правообладатель — Рождественский Владимир Анатольевич. Условия использования см. в разделе
+    <a href="/legal">«Правовая информация»</a>.</p>
+  </div>
+
+  <h3 class="about-h">Поддержка</h3>
+  <p class="legal-txt">Если возникла ошибка, скачайте диагностику и передайте файл разработчику.</p>
+  <p class="legal-back">
+    <a class="btn small" href="/diagnostic">Скачать диагностику &#8595;</a>
+  </p>
+  <p class="foot">Диагностика собирает сведения об окружении и открытых данных за последние 14 дней
+  в пределах объёма журнала, без ФИО и содержимого отчётов.</p>
+
+  <p class="legal-back"><a class="btn ghost small" href="/">На главную</a></p>
+</section>
+'@
+    $body = $body.Replace('{{VERSION}}', $ScriptVersion)
+    return Get-PageShell -Title 'Сведения о продукте' -BodyHtml $body
 }
 
 # ---------------------------------------------------------------- страница результата
@@ -1359,6 +1410,11 @@ if (-not $NoUpdateCheck -and -not [string]::IsNullOrWhiteSpace($UpdateUrl)) {
 # Форма открывается сразу; проверку/обновление запускает кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ»
 # через маршруты /update-check и /update-apply ниже.
 $pendingRestart = $false
+$pendingShutdown = $false
+
+# Трей-иконка не используется: NotifyIcon требует message-loop в том же потоке,
+# а отдельный STA-поток с Application.Run в PowerShell 5.1 блокирует главный и
+# роняет запуск. Осталась надёжная кнопка «Завершить работу» на форме.
 
 if (-not $NoBrowser) {
     try { Start-Process $url } catch { Write-Host '   Браузер не открылся сам - скопируйте адрес выше.' -ForegroundColor Yellow }
@@ -1401,6 +1457,72 @@ while ($true) {
         # --- правовая информация
         elseif ($method -eq 'GET' -and $routePath -eq '/legal') {
             Send-Html -Stream $stream -Html (Get-LegalPage)
+        }
+        # --- сведения о продукте
+        elseif ($method -eq 'GET' -and $routePath -eq '/about') {
+            Send-Html -Stream $stream -Html (Get-AboutPage)
+        }
+        # --- скачать диагностику (кнопка на странице «Сведения о продукте»)
+        elseif ($method -eq 'GET' -and $routePath -eq '/diagnostic') {
+            $diagPath = Join-Path $root 'diagnose.ps1'
+            $diagFile = ''
+            if (Test-Path -LiteralPath $diagPath) {
+                try {
+                    $li = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $diagPath -Web 2>&1)
+                    # Последняя непустая строка вывода - это путь к временному файлу диагностики
+                    $diagFile = ''
+                    for ($idx = $li.Count - 1; $idx -ge 0; $idx--) {
+                        $cand = ([string]$li[$idx]).Trim()
+                        if ($cand -ne '') { $diagFile = $cand; break }
+                    }
+                } catch {
+                    $diagFile = ''
+                }
+            } else {
+                $diagFile = ''
+            }
+            $bytes = $null
+            if (-not [string]::IsNullOrEmpty($diagFile) -and (Test-Path -LiteralPath $diagFile)) {
+                try { $bytes = [System.IO.File]::ReadAllBytes($diagFile) } catch { $bytes = $null }
+                try { Remove-Item -LiteralPath $diagFile -Force -ErrorAction SilentlyContinue } catch { }
+            }
+            if ($null -eq $bytes) {
+                $errText = 'Не удалось собрать диагностику. Запустите diagnose.bat в папке программы и передайте отчёт разработчику.'
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($errText)
+            }
+            $fname = 'ДИАГНОСТИКА_' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.txt'
+            Send-HttpResponse -Stream $stream -ContentType 'text/plain' -Body $bytes `
+                -ExtraHeaders @{ 'Content-Disposition' = ('attachment; filename*=UTF-8''''{0}''' -f [System.Uri]::EscapeDataString($fname)) }
+        }
+        # --- завершение работы (кнопка на форме): отвечаем «прощальной страницей» и выходим из цикла
+        elseif ($method -eq 'POST' -and $routePath -eq '/shutdown') {
+            $shutHtml = @'
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>АНТИРИСК - работа завершена</title>
+<style>
+  body{margin:0;background:#E9F1FA;color:#1A1A1A;font-family:'Segoe UI','Segoe UI Variable',Roboto,Arial,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}
+  .card{max-width:480px;margin:24px;padding:36px 32px;background:#fff;border-radius:14px;box-shadow:0 6px 18px rgba(0,0,0,.10);text-align:center;border:1px solid #E6EBF1}
+  .ico{font-size:52px;line-height:1}
+  h1{font-size:22px;margin:16px 0 8px;color:#0F3460}
+  p{font-size:15px;color:#555;margin:0 0 22px;line-height:1.5}
+  .btn{display:inline-block;background:#0F3460;color:#fff;border:0;border-radius:8px;padding:12px 26px;font-size:15px;font-weight:600;font-family:inherit;cursor:pointer}
+  .btn:hover{background:#14406e}
+</style></head>
+<body>
+<div class="card">
+  <div class="ico">&#10004;</div>
+  <h1>Работа программы завершена</h1>
+  <p>Программа «АНТИРИСК» остановлена. Эту вкладку можно закрыть.</p>
+  <button type="button" class="btn" onclick="window.close()">Закрыть вкладку</button>
+</div>
+</body></html>
+'@
+            Send-Html -Stream $stream -Html $shutHtml
+            $pendingShutdown = $true
+            try { $listener.Stop() } catch { }
+            continue
         }
         # --- проверка
         elseif ($method -eq 'POST' -and $routePath -eq '/check') {
@@ -1624,4 +1746,5 @@ while ($true) {
 if ($listener -ne $null) { try { $listener.Stop() } catch { } }
 Write-Host ''
 Write-Host '   Форма закрыта.' -ForegroundColor DarkGray
+exit 0
 
