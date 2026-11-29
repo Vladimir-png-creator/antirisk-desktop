@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.4.0'
+$ScriptVersion = '3.5.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -393,7 +393,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 
 /* ---------- блок поиска (карточка до 600px) ---------- */
 .search-block{max-width:600px;margin:0 auto 40px;padding:24px;background:var(--card);border-radius:var(--radius);box-shadow:0 4px 12px rgba(0,0,0,.08);border:1px solid #E6EBF1}
-.section-title{font-size:18px;font-weight:700;color:var(--brand-dark);margin:0 0 4px}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px}
+.section-title{font-size:18px;font-weight:700;color:var(--brand-dark);margin:0}
+.section-title-top{display:flex;align-items:center;gap:12px}
+.hist-top-btn{margin:0;white-space:nowrap}
 .section-hint{font-size:13px;color:var(--muted);margin:0 0 22px}
 .tabs{display:flex;gap:8px;margin-bottom:24px}
 .tab{flex:1;padding:11px 12px;border-radius:8px;border:1px solid transparent;background:#F5F7FA;color:var(--brand-accent);font-size:14px;font-family:inherit;cursor:pointer;transition:.16s;font-weight:600}
@@ -418,12 +421,18 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .update-btn:disabled{opacity:.6;cursor:default}
 .update-btn.shutdown-btn{background:#FDECEC;color:#8E1F1F;border-color:#F5C6C6;margin-top:8px}
 .update-btn.shutdown-btn:hover{background:#F9DADA}
+.update-btn.history-btn{background:#EAF3F9;color:var(--brand-dark);border:1px solid #C2DBEF;margin-top:8px}
+.update-btn.history-btn:hover{background:#D8E9F7}
+.update-float-left{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
 .update-msg{font-size:12px;color:var(--muted);text-align:right;min-height:16px}
 .update-msg.ok{color:var(--ok)} .update-msg.warn{color:#C77700} .update-msg.err{color:var(--bad)}
 .update-confirm{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
 .update-confirm .update-btn{padding:6px 12px}
 .update-confirm .update-btn.up-yes{background:#0b6cb8;color:#fff;border-color:#0b6cb8}
 .update-confirm .update-btn.up-yes:hover{background:#095a9a;border-color:#095a9a}
+.bottom-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-top:20px;flex-wrap:wrap}
+.bottom-bar .update-btn{margin-top:0;align-self:center}
+.bottom-bar .shutdown-btn{margin-top:0}
 
 /* ---------- страница результата ---------- */
 .alert{border-radius:var(--radius);padding:14px 16px;font-size:14px;margin-bottom:18px;line-height:1.5}
@@ -477,6 +486,13 @@ tbody tr:last-child td{border-bottom:none}
 .legal-page .legal-txt p{margin:0 0 12px}
 .legal-page .legal-txt p:last-child{margin-bottom:0}
 .legal-back{margin:20px 0 0}
+.hist-search{margin-bottom:16px}
+.hist-table{margin-top:14px}
+.hist-table .hist-date{white-space:nowrap;color:var(--muted)}
+.hist-table .hist-fio{font-weight:600}
+.hist-table .hist-act{text-align:right}
+.hist-table .hist-empty{text-align:center;color:var(--muted);padding:22px 12px}
+.hist-table tbody tr:hover{background:#F4F8FC}
 .mono{font-family:Consolas,'Cascadia Mono',monospace}
 @media(max-width:640px){.wrap{padding:0 14px}.header{padding:28px 14px 20px}.search-block{padding:18px}.tabs{flex-direction:column}.tab{padding:11px 12px}}
 '@
@@ -546,7 +562,10 @@ function Get-FormPage {
     $body = @'
 {{ERR}}
 <section class="search-block">
-  <h2 class="section-title">Кого проверяем</h2>
+  <div class="section-head">
+    <h2 class="section-title">Кого проверяем</h2>
+    <button type="button" class="update-btn hist-top-btn" id="historyBtn">ИСТОРИЯ ПОИСКА</button>
+  </div>
   <p class="section-hint">Выберите режим — поля переключатся сами. Чем больше данных, тем точнее проверка.</p>
 
   <div class="tabs" id="tabs">
@@ -578,14 +597,16 @@ function Get-FormPage {
       <p>Часть реестров закрыта капчей — по ним форма покажет отдельные блоки «требуется ручная проверка» со ссылками.</p>
     </div>
 
-    <div class="update-float">
-      <span class="update-msg" id="updateMsg"></span>
-      <span class="update-confirm" id="updateConfirm" style="display:none">
-        <button type="button" class="update-btn up-yes" id="updateGo">Скачать сейчас</button>
-        <button type="button" class="update-btn" id="updateLater">Позже</button>
-      </span>
-      <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
-      <button type="button" class="update-btn shutdown-btn" id="shutdownBtn">Завершить работу</button>
+    <div class="bottom-bar">
+      <div class="update-float-left">
+        <span class="update-msg" id="updateMsg"></span>
+        <span class="update-confirm" id="updateConfirm" style="display:none">
+          <button type="button" class="update-btn up-yes" id="updateGo">Скачать сейчас</button>
+          <button type="button" class="update-btn" id="updateLater">Позже</button>
+        </span>
+        <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
+      </div>
+      <button type="button" class="update-btn shutdown-btn" id="shutdownBtn">ЗАВЕРШИТЬ РАБОТУ</button>
     </div>
   </form>
 </section>
@@ -643,6 +664,18 @@ function Get-FormPage {
     document.getElementById('go').disabled=true;
     document.getElementById('wait').style.display='';
   });
+
+  // Автоформат даты рождения: вводятся только цифры, точки подставляются сами (дд.мм.гггг)
+  var birthInput=document.getElementById('birth');
+  if(birthInput){
+    birthInput.addEventListener('input',function(){
+      var d=(birthInput.value||'').replace(/\D/g,'').slice(0,8);
+      var out=d;
+      if(d.length>4) out=d.slice(0,2)+'.'+d.slice(2,4)+'.'+d.slice(4);
+      else if(d.length>2) out=d.slice(0,2)+'.'+d.slice(2);
+      if(birthInput.value!==out) birthInput.value=out;
+    });
+  }
 
   // Кнопка «ПРОВЕРКА ОБНОВЛЕНИЙ»: сначала только проверяем, затем спрашиваем — скачивать ли
   var updateBtn=document.getElementById('updateBtn');
@@ -720,6 +753,13 @@ function Get-FormPage {
       document.body.appendChild(f); f.submit();
     });
   }
+
+  var historyBtn=document.getElementById('historyBtn');
+  if(historyBtn){
+    historyBtn.addEventListener('click',function(){
+      location.href='/history';
+    });
+  }
 })();
 '@
 
@@ -778,6 +818,101 @@ function Get-AboutPage {
 '@
     $body = $body.Replace('{{VERSION}}', $ScriptVersion)
     return Get-PageShell -Title 'Сведения о продукте' -BodyHtml $body
+}
+
+# ---------------------------------------------------------------- история поиска
+
+function Get-HistoryPage {
+    <# Список web-отчётов из out\ за последние 14 дней.
+       Имя файла: АНТИРИСК_<ФИО или ИНН>_<yyyyMMdd-HHmmss>.html. #>
+    $outDir = Join-Path $root 'out'
+    $cutoff = (Get-Date).AddDays(-14)
+    $rows = @()
+    if (Test-Path -LiteralPath $outDir) {
+        $files = Get-ChildItem -LiteralPath $outDir -Filter '*.html' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $cutoff } |
+            Sort-Object LastWriteTime -Descending
+        foreach ($f in $files) {
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+            # АНТИРИСК_<who>_<yyyyMMdd-HHmmss>
+            $m = [regex]::Match($base, '^АНТИРИСК_(.*)_(\d{8}-\d{6})$')
+            $who = $base; $stamp = ''
+            if ($m.Success) { $who = $m.Groups[1].Value; $stamp = $m.Groups[2].Value }
+            $disp = $stamp
+            if ($disp -match '^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$') {
+                $disp = '{0}.{1}.{2} {3}:{4}' -f $matches[3], $matches[2], $matches[1], $matches[4], $matches[5]
+            }
+            $rows += [pscustomobject]@{
+                Fio   = $who
+                Stamp = $disp
+                Name  = [System.IO.Path]::GetFileName($f.Name)
+                File  = [System.IO.Path]::GetFileName($f.Name)
+            }
+        }
+    }
+
+    $trHtml = ''
+    if ($rows.Count -eq 0) {
+        $trHtml = '<tr><td colspan="3" class="hist-empty">Отчётов за последние 14 дней нет.</td></tr>'
+    } else {
+        foreach ($row in $rows) {
+            $fioE = ConvertTo-HtmlText $row.Fio
+            $enc = [uri]::EscapeDataString($row.File)
+            $trHtml += @'
+<tr data-fio="__FIO__">
+  <td class="hist-date">__STAMP__</td>
+  <td class="hist-fio">__FIO__</td>
+  <td class="hist-act"><a class="btn small" href="/report?file=__ENC__">Открыть</a></td>
+</tr>
+'@.Replace('__FIO__', $fioE).Replace('__STAMP__', (ConvertTo-HtmlText $row.Stamp)).Replace('__ENC__', $enc)
+        }
+    }
+
+    $body = @'
+<section class="search-block legal-page hist-page">
+  <h2 class="section-title">История поиска</h2>
+  <p class="section-hint">Проверки за последние 14 дней. Нажмите на строку или «Открыть», чтобы посмотреть отчёт.</p>
+
+  <input type="text" id="histSearch" class="input hist-search" autocomplete="off" placeholder="Поиск по ФИО…">
+
+  <table class="hist-table">
+    <thead>
+      <tr><th>Дата и время</th><th>ФИО / ИНН</th><th style="width:120px"></th></tr>
+    </thead>
+    <tbody>
+__ROWS__
+    </tbody>
+  </table>
+
+  <p class="legal-back"><a class="btn ghost small" href="/">На главную</a></p>
+</section>
+'@
+    $body = $body.Replace('__ROWS__', $trHtml)
+
+    $js = @'
+(function(){
+  var inp=document.getElementById('histSearch');
+  if(!inp){return;}
+  var rows=document.querySelectorAll('.hist-table tbody tr');
+  inp.addEventListener('input',function(){
+    var q=inp.value.trim().toLowerCase();
+    for(var i=0;i<rows.length;i++){
+      var fio=(rows[i].getAttribute('data-fio')||'').toLowerCase();
+      rows[i].style.display=(q==='' || fio.indexOf(q)!==-1)?'':'none';
+    }
+  });
+  // Клик по строке = открыть отчёт
+  for(var i=0;i<rows.length;i++){
+    rows[i].style.cursor='pointer';
+    rows[i].addEventListener('click',function(e){
+      var a=e.currentTarget.querySelector('a');
+      if(a){ location.href=a.getAttribute('href'); }
+    });
+  }
+})();
+'@
+
+    return Get-PageShell -Title 'История поиска' -BodyHtml $body -ExtraScript $js
 }
 
 # ---------------------------------------------------------------- страница результата
@@ -1462,6 +1597,10 @@ while ($true) {
         elseif ($method -eq 'GET' -and $routePath -eq '/about') {
             Send-Html -Stream $stream -Html (Get-AboutPage)
         }
+        # --- история поиска
+        elseif ($method -eq 'GET' -and $routePath -eq '/history') {
+            Send-Html -Stream $stream -Html (Get-HistoryPage)
+        }
         # --- скачать диагностику (кнопка на странице «Сведения о продукте»)
         elseif ($method -eq 'GET' -and $routePath -eq '/diagnostic') {
             $diagPath = Join-Path $root 'diagnose.ps1'
@@ -1680,10 +1819,16 @@ while ($true) {
             }
             $q = Read-FormBody $query
             $id = [string]$q['id']
+            $reffile = [string]$q['file']
             $download = [string]$q['download']
 
+            # Резолвим путь к отчёту: по памяти сессии (id) ИЛИ по файлу из out (file).
             $fpath = $null
             if (-not [string]::IsNullOrEmpty($id) -and $script:ReportFiles.ContainsKey($id)) { $fpath = $script:ReportFiles[$id] }
+            if ($null -eq $fpath -and -not [string]::IsNullOrEmpty($reffile)) {
+                $cand = Join-Path (Join-Path $root 'out') ([System.IO.Path]::GetFileName($reffile))
+                if (Test-Path -LiteralPath $cand) { $fpath = $cand }
+            }
 
             if ($null -eq $fpath -or -not (Test-Path -LiteralPath $fpath)) {
                 Send-Html -Stream $stream -Html '<h1>Отчёт не найден</h1><p><a href="/">На главную</a></p>' -Status 404 -StatusText 'Not Found'
@@ -1720,6 +1865,24 @@ while ($true) {
             }
 
             $bytes = [System.IO.File]::ReadAllBytes($fpath)
+            # При открытии из истории (без download) вставляем панель действий
+            # «Проверить заново» и «Скачать PDF» перед </body>, не меняя файл на диске.
+            if ($download -ne '1') {
+                $html = [System.Text.Encoding]::UTF8.GetString($bytes)
+                if ($html -match '(?i)</body>') {
+                    $s0 = 'display:inline-block;background:linear-gradient(135deg,#2E86DE,#064154);color:#fff;text-decoration:none;padding:12px 24px;border-radius:9px;font-size:15px;font-weight:600;font-family:Arial,Helvetica,sans-serif;margin:6px'
+                    $s1 = 'display:inline-block;background:#fff;color:#0F3460;border:1.5px solid #C2DBEF;text-decoration:none;padding:12px 24px;border-radius:9px;font-size:15px;font-weight:600;font-family:Arial,Helvetica,sans-serif;margin:6px'
+                    $efname = [uri]::EscapeDataString([System.IO.Path]::GetFileName($fpath))
+                    $panel = '<div style="max-width:720px;margin:28px auto 64px;padding:20px;background:#fff;border:1px solid #E6EBF1;border-radius:12px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.06)">'
+                    $panel += '<a href="/" style="' + $s1 + '">На главную</a>'
+                    $panel += '<a href="/" style="' + $s0 + '">Проверить заново</a>'
+                    $panel += '<a href="/report?file=' + $efname + '&amp;download=1" style="' + $s1 + '">Скачать отчёт PDF</a>'
+                    $panel += '<p style="font-size:12px;color:#666;margin:10px 0 0">Информация могла измениться. «Проверить заново» — актуальная проверка.</p>'
+                    $panel += '</div>'
+                    $html = $html -replace '(?i)</body>', ($panel + '</body>')
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($html)
+                }
+            }
             Send-HttpResponse -Stream $stream -ContentType 'text/html' -Body $bytes
         }
         else {
