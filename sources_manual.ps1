@@ -66,12 +66,21 @@ function Test-ChekoRegistries {
     if ($regs.ContainsKey($Key)) {
         $label = Get-SourceLabel $Key
         if ($regs[$Key]) {
-            return New-SourceResult -Source $Key -Status 'found' -Critical $false `
-                -Detail ('Найдено через ЧЕКО (checko.ru): входит в ' + $label) `
+            # ВАЖНО: банкротство даёт ВЫСОКИЙ сразу (критичная находка) - решение
+            # пользователя. Данные ЧЕКО считаем корректными, поэтому формулировка
+            # обычная, как при подтверждённой находке, без упоминания агрегатора.
+            $isCritical = ($Key -eq 'bankruptcy')
+            if ($Key -eq 'bankruptcy') {
+                $detail = 'Сведения о банкротстве найдены'
+            } else {
+                $detail = 'Сведения найдены: входит в ' + $label
+            }
+            return New-SourceResult -Source $Key -Status 'found' -Critical $isCritical `
+                -Detail $detail `
                 -Link ('https://checko.ru/person/' + $digits) -Query $digits
         }
         return New-SourceResult -Source $Key -Status 'not_found' `
-            -Detail ('(ЧЕКО) Не входит в ' + $label) `
+            -Detail ('Не входит в ' + $label) `
             -Link ('https://checko.ru/person/' + $digits) -Query $digits
     }
     return $null

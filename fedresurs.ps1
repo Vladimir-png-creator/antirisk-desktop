@@ -406,9 +406,9 @@ function Test-FedresursBankruptcy {
         $detail = 'Сведения о банкротстве в ЕФРСБ найдены: ' + $name + $dateModif + $modeText
         if ($matches.Count -gt 1) { $detail += '. Всего совпадений: ' + $matches.Count }
 
-        return New-SourceResult -Source 'bankruptcy' -Status 'found' `
+        return New-SourceResult -Source 'bankruptcy' -Status 'found' -Critical $true `
             -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full) `
-            -Extra @{ Count = $matches.Count; Guid = [string]$first.guid }
+            -Extra @{ Count = $matches.Count; Guid = [string]$first.guid; Mode = $res.Mode }
     }
 
     # Записи по запросу есть, но точного совпадения нет - однофамильцы
@@ -419,5 +419,6 @@ function Test-FedresursBankruptcy {
     $detail += $modeText
 
     return New-SourceResult -Source 'bankruptcy' -Status 'not_found' `
-        -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
+        -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full) `
+        -Extra @{ Mode = $res.Mode }
 }

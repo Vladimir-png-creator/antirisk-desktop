@@ -279,7 +279,29 @@ function New-HtmlReport {
             # Detail может содержать переводы строк (сводка ФССП) - в HTML это <br>
             $detailHtml = ConvertTo-HtmlSafe $r.Detail
             $detailHtml = $detailHtml.Replace("`r`n", '<br>').Replace("`n", '<br>')
-            [void]$sb.AppendLine('      <td>' + $detailHtml + '</td>')
+            # Открываем ячейку «Что найдено»; если для источника есть таблица производств,
+            # сворачиваемый блок «Подробно» добавляется ВНУТРИ ячейки, под сводным текстом.
+            [void]$sb.AppendLine('      <td>' + $detailHtml)
+            if ($r.Source -eq 'fssp_debts' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
+                $fsspTable = $r.Extra['Table']
+                $rows = @($fsspTable.Items)
+                if ($rows.Count -gt 0) {
+                    [void]$sb.AppendLine('        <details style="margin-top:10px">')
+                    [void]$sb.AppendLine('          <summary style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em">Подробно</summary>')
+                    [void]$sb.AppendLine('          <table style="margin-top:8px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>')
+                    foreach ($ip in $rows) {
+                        [void]$sb.AppendLine('            <tr>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Number) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe (Format-FsspMoney $ip.Sum)) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Ending) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Type) + '</td>')
+                        [void]$sb.AppendLine('            </tr>')
+                    }
+                    [void]$sb.AppendLine('          </table>')
+                    [void]$sb.AppendLine('        </details>')
+                }
+            }
+            [void]$sb.AppendLine('      </td>')
             [void]$sb.AppendLine('    </tr>')
         }
         [void]$sb.AppendLine('  </table>')

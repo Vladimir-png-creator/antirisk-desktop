@@ -166,9 +166,21 @@ function Invoke-AllSources {
         } catch {
             $bkr = $null
         }
-        # Если официальный ЕФРСБ не дал однозначного ответа (manual/error) - резерв ЧЕКО.
-        $cheko = Test-ChekoRegistries -Person $Person -Key 'bankruptcy'
-        if ($bkr -in @('manual', 'error') -and $cheko -ne $null) { $bkr = $cheko }
+        # Если официальный ЕФРСБ не дал однозначного ответа (manual/error) -
+        # резерв ЧЕКО. А также если ЕФРСБ ответил «чисто» из ТЕСТОВОГО контура
+        # (demo): там только отладочные данные, реальной проверки не было,
+        # поэтому при наличии ИНН даём ЧЕКО подхватить банкротство.
+        $bkrNeedCheko = ($bkr -ne $null -and $bkr.Status -in @('manual', 'error'))
+        if (-not $bkrNeedCheko -and $bkr -ne $null -and $bkr.Status -eq 'not_found') {
+            $bkrMode = ''
+            if ($bkr.Extra -ne $null -and $bkr.Extra.ContainsKey('Mode')) {
+                $bkrMode = [string]$bkr.Extra['Mode']
+            }
+            if ($bkrMode -eq 'demo') { $bkrNeedCheko = $true }
+        }
+        $cheko = $null
+        if ($bkrNeedCheko) { $cheko = Test-ChekoRegistries -Person $Person -Key 'bankruptcy' }
+        if ($bkrNeedCheko -and $cheko -ne $null) { $bkr = $cheko }
         if ($bkr -eq $null) {
             $bkr = New-ManualResult -Key 'bankruptcy' -Person $Person -Reason 'Ошибка проверки банкротства'
         }

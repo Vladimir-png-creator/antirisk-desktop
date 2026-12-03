@@ -527,6 +527,16 @@ function New-FsspSummaryDetail {
     if ($Table -eq $null -or -not $Table.Parsed) { return '' }
 
     $lines = New-Object System.Collections.ArrayList
+    # Подсказка о возможной связи с банкротством: если среди производств есть
+    # оконченные по ст. 47 ФЗ-229 (в т.ч. ч.1 п.7 — признание гражданина
+    # банкротом), ставим заметный маркер в начало сводки.
+    $hasBankruptcy = $false
+    foreach ($it in $Table.Items) {
+        if ($it.Ending -match 'ст\.\s*47') { $hasBankruptcy = $true; break }
+    }
+    if ($hasBankruptcy) {
+        [void]$lines.Add('⚠ ВНИМАНИЕ: есть производства, оконченные по ст. 47 — возможно, в связи с банкротством. Проверьте блок «Банкротство».')
+    }
     [void]$lines.Add('Найдено производств: ' + $Table.Total)
     [void]$lines.Add('Общая сумма непогашенной задолженности: ' + (Format-FsspMoney $Table.Sum))
 
