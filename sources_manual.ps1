@@ -79,8 +79,9 @@ function Test-ChekoRegistries {
                 -Detail $detail `
                 -Link ('https://checko.ru/person/' + $digits) -Query $digits
         }
+        $detail = if ($Key -eq 'bankruptcy') { 'В реестре Банкротств записей не найдено' } else { ('Не входит в ' + $label) }
         return New-SourceResult -Source $Key -Status 'not_found' `
-            -Detail ('Не входит в ' + $label) `
+            -Detail $detail `
             -Link ('https://checko.ru/person/' + $digits) -Query $digits
     }
     return $null

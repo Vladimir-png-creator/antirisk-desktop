@@ -615,6 +615,73 @@ function Test-FsspDebtsCritical {
     return $false
 }
 
+function Test-FsspTableBankruptcy {
+    <# Есть ли среди производств ФССП производства, оконченные по ст. 47
+       ФЗ-229 «Об исполнительном производстве». В т.ч. по ч.1 п.7 - признание
+       гражданина банкротом. Если такие есть - это официально зафиксированный
+       признак возможного банкротства, и его нужно отразить в блоке «Банкротство». #>
+    param($Table)
+
+    if ($Table -eq $null -or -not $Table.Parsed -or $Table.Items -eq $null) { return $false }
+    foreach ($item in $Table.Items) {
+        $e = ([string]$item.Ending).ToLower()
+        if ($e -match 'ст\.?\s*47') { return $true }
+    }
+    return $false
+}
+
+function Set-FsspBankruptcyMarker {
+    <# Если в долгах ФССП есть производства, оконченные по ст. 47 ФЗ-229
+       (в т.ч. по ч.1 п.7 - признание гражданина банкротом), это официально
+       зафиксированный признак банкротства. Дорисовываем блок «Банкротство»,
+       чтобы он не оставался «не найдено» при факте банкротства в ФССП.
+       Работает со списком результатов (ArrayList/массив). Возвращает списком
+       (New-ArrayList), чтобы сохранить интерфейс добавления. #>
+    param($Results)
+
+    $arr = New-Object System.Collections.ArrayList
+    foreach ($r in $Results) { [void]$arr.Add($r) }
+
+    # Находим ФССП-долги
+    $fsspDebtsRes = $null
+    foreach ($item in $arr) { if ($item.Source -eq 'fssp_debts') { $fsspDebtsRes = $item; break } }
+
+    if ($fsspDebtsRes -ne $null -and $fsspDebtsRes.Status -eq 'found' -and
+        $fsspDebtsRes.Extra -ne $null -and $fsspDebtsRes.Extra.ContainsKey('Table') -and
+        $fsspDebtsRes.Extra['Table'] -ne $null -and
+        (Test-FsspTableBankruptcy -Table $fsspDebtsRes.Extra['Table'])) {
+
+        $bkrFound = $false
+        foreach ($item in $arr) {
+            if ($item.Source -eq 'bankruptcy') {
+                $item.Status   = 'found'
+                $item.Critical = $true
+                $marker = 'По данным ФССП имеются исполнительные производства, оконченные по ст. 47 ФЗ-229 (в т.ч. признание гражданина банкротом).'
+                if ([string]::IsNullOrEmpty($item.Detail)) {
+                    $item.Detail = $marker
+                } elseif ($item.Detail -notmatch 'ст\.\s*47') {
+                    $item.Detail = $marker + ' ' + $item.Detail
+                }
+                if ($item.Extra -eq $null) { $item.Extra = @{} }
+                $item.Extra['FsspBankruptcy'] = $true
+                $bkrFound = $true
+                break
+            }
+        }
+        if (-not $bkrFound) {
+            # Банкротство не проверялось - добавляем запись
+            [void]$arr.Add((New-SourceResult -Source 'bankruptcy' -Status 'found' -Critical $true `
+                -Detail 'По данным ФССП имеются исполнительные производства, оконченные по ст. 47 ФЗ-229 (признак банкротства).' `
+                -Extra @{ FsspBankruptcy = $true }))
+        }
+    }
+
+    # Оборачиваем запятой: иначе PowerShell развернёт список в массив фиксированной
+    # длины, и вызывающая сторона не сможет дальше делать .Add() (Collection was of
+    # a fixed size).
+    return ,$arr
+}
+
 function Start-FsspSearch {
     <# Запускает поиск. При капче возвращает статус captcha с картинкой
        и id, по которому потом можно продолжить. #>

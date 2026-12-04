@@ -17,23 +17,46 @@ function ConvertTo-HtmlSafe {
 function Get-ReportCss {
     return @'
 :root{
-  --orange:#08548C; --orange-strong:#06416F; --blue:#08548C; --ink:#1B2B3A; --muted:#54677A;
-  --line:#C9DAEA; --bg:#E7EFF8; --card:#FFFFFF; --ok:#1E8E4E; --warn:#C77700; --bad:#C62828;
-  --info:#08548C; --brand:#153A58;
+  --navy-900:#0C2138; --navy-700:#1B3A5C; --navy-600:#2E5C8A;
+  --blue-600:#256E9F; --blue-500:#2E7FB8; --blue-400:#4FA9D6; --blue-100:#E8F2F9;
+  --ink:#16202B; --muted:#5E6E7E; --soft:#8A98A6;
+  --line:#E3E9EF; --line-2:#EFF3F7; --bg:#F2F5F8;
+  --ok:#1E9E6A; --warn:#D98324; --bad:#C8453B;
   --radius:14px; --radius-lg:18px;
+  --font:"Segoe UI Variable Text","Segoe UI",Tahoma,"Helvetica Neue",sans-serif;
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Segoe UI Variable',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
-.top{background:linear-gradient(180deg,#E1ECF7,#D8E6F3);border-bottom:1px solid var(--line)}
-.top-in{max-width:980px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:20px}
-.shield{flex:none}
-.brand{display:flex;flex-direction:column;justify-content:center}
-.brand-title{font-size:32px;font-weight:800;letter-spacing:.5px;color:var(--brand);line-height:1.05;text-decoration:underline}
-.brand-sub{font-size:13px;font-weight:700;letter-spacing:.08em;color:var(--brand);margin-top:4px}
-.brand-sub2{font-size:11px;letter-spacing:.08em;color:#54708E;margin-top:2px}
-.wrap{max-width:980px;margin:24px auto 60px;padding:0 20px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);padding:22px 24px;margin-bottom:16px}
-.card h2{font-size:16px;margin:0 0 14px;font-weight:650;letter-spacing:.2px;color:#1B3A5C}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.sheet{max-width:980px;margin:0 auto;background:#fff;box-shadow:0 1px 0 var(--line)}
+.letterhead{position:relative;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px 26px;color:#fff;overflow:hidden;
+  background:radial-gradient(700px 260px at 12% -40%, rgba(120,200,235,.55) 0%, rgba(120,200,235,0) 70%),
+             radial-gradient(600px 300px at 92% 140%, rgba(9,41,68,.55) 0%, rgba(9,41,68,0) 70%),
+             linear-gradient(150deg,#4CABDA 0%, #2E82BC 52%, #1B5B8A 100%);}
+.letterhead::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background-image:linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px);
+  background-size:52px 52px;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent);
+  mask-image:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent);}
+.lh-brand{position:relative;z-index:2;display:flex;align-items:center;gap:14px}
+.lh-shield{width:46px;height:46px;border-radius:11px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);display:grid;place-items:center;flex:none}
+.lh-shield svg{width:30px;height:34px;display:block}
+.lh-title{display:flex;flex-direction:column;line-height:1}
+.lh-title .n{font-size:22px;font-weight:800;letter-spacing:.2px}
+.lh-title .lp{font-size:22px;font-weight:800;letter-spacing:.2px;color:#A8DBF4}
+.lh-sub{font-size:10px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase;color:rgba(255,255,255,.8);margin-top:5px}
+.lh-sub2{font-size:9px;font-weight:600;letter-spacing:1.4px;text-transform:uppercase;color:rgba(255,255,255,.6);margin-top:2px}
+.lh-right{position:relative;z-index:2;display:flex;align-items:center;gap:14px}
+.lh-meta{text-align:right;font-size:11.5px;color:rgba(255,255,255,.8);line-height:1.5}
+.lh-meta b{display:block;font-size:12.5px;color:#fff;font-weight:700;letter-spacing:.2px}
+.risk-pill{display:flex;align-items:center;gap:8px;padding:9px 16px;border-radius:999px;background:#fff;color:var(--navy-700);
+  font-size:12px;font-weight:800;letter-spacing:1.1px;text-transform:uppercase;box-shadow:0 6px 18px -8px rgba(6,28,48,.55);white-space:nowrap}
+.risk-pill i{width:8px;height:8px;border-radius:50%}
+.risk-low i{background:var(--ok);box-shadow:0 0 0 3px rgba(30,158,106,.2)}
+.risk-mid i{background:var(--warn);box-shadow:0 0 0 3px rgba(217,131,36,.22)}
+.risk-high i{background:var(--bad);box-shadow:0 0 0 3px rgba(200,69,59,.22)}
+.wrap{max-width:980px;margin:24px auto 60px;padding:0 26px}
+.card{background:#fff;border:1px solid var(--line);border-radius:var(--radius-lg);padding:22px 24px;margin-bottom:16px}
+.card h2{font-size:16px;margin:0 0 14px;font-weight:700;letter-spacing:.2px;color:var(--navy-700)}
 .card h3{font-size:14px;margin:18px 0 10px;font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .risk{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .risk-badge{padding:10px 22px;border-radius:12px;color:#fff;font-weight:750;font-size:16px}
@@ -44,24 +67,24 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .person{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:15px}
 .person .k{color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
-tr th{background:#EDF4FA}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;font-weight:650}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line-2);vertical-align:top}
+tr th{background:#F2F6FB}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;font-weight:700}
 tbody tr:last-child td{border-bottom:none}
 .pill{display:inline-block;padding:3px 12px;border-radius:20px;font-size:12px;font-weight:650;white-space:nowrap}
 .pill.ok{background:#E6F5EC;color:var(--ok)}
 .pill.bad{background:#FDECEC;color:var(--bad)}
 .pill.warn{background:#FFF3E0;color:var(--warn)}
-.pill.info{background:#EAF3F9;color:var(--info)}
+.pill.info{background:#EAF3F9;color:var(--blue-600)}
 .pill.mut{background:#E7EEF5;color:#5A6E85}
 .manual{border:1px solid #C9DBEA;background:#F4F9FD;border-radius:var(--radius);padding:16px 18px;margin-bottom:12px}
 .manual .h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
-.manual .name{font-weight:650;font-size:15px;color:#1B3A5C}
-.manual .url{font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;color:var(--blue);word-break:break-all;display:block;margin:4px 0}
+.manual .name{font-weight:700;font-size:15px;color:#1B3A5C}
+.manual .url{font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;color:var(--blue-600);word-break:break-all;display:block;margin:4px 0}
 .manual .row{font-size:14px;margin-top:6px}
 .manual .row .lbl{color:var(--muted)}
-.manual .query{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;display:inline-block;margin-top:3px}
-.manual a.btn{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(--blue),#064154);color:#fff;text-decoration:none;padding:8px 16px;border-radius:9px;font-size:14px;font-weight:600}
+.manual .query{background:#fff;border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-family:Consolas,'Cascadia Mono',monospace;font-size:13px;display:inline-block;margin-top:3px}
+.manual a.btn{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(--blue-600),#064154);color:#fff;text-decoration:none;padding:8px 16px;border-radius:9px;font-size:14px;font-weight:600}
 .legal-txt p{margin:0 0 10px;font-size:13px;color:var(--ink);line-height:1.55}
 .legal-txt p:last-child{margin-bottom:0}
 .alert{border-radius:var(--radius);padding:14px 16px;margin-bottom:14px;font-size:14px;line-height:1.5}
@@ -69,11 +92,11 @@ tbody tr:last-child td{border-bottom:none}
 .alert.warn{background:#FFF6E6;color:#7A4B00;border:1px solid #F3DBAC}
 .alert ul{margin:8px 0 0;padding-left:20px}
 .alert li{margin:3px 0}
-.captcha{text-align:center;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin-top:10px}
+.captcha{text-align:center;padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);margin-top:10px}
 .captcha img{border:1px solid #CBD9E6;border-radius:8px;max-width:100%}
 .captcha .in{display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap}
 .captcha input{padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:15px;width:160px}
-.captcha button{background:var(--orange);color:#fff;border:0;border-radius:9px;padding:9px 20px;font-size:15px;font-weight:600;cursor:pointer}
+.captcha button{background:var(--blue-600);color:#fff;border:0;border-radius:9px;padding:9px 20px;font-size:15px;font-weight:600;cursor:pointer}
 .foot{font-size:12px;color:var(--muted);margin-top:20px;line-height:1.6}
 .mono{font-family:Consolas,'Cascadia Mono',monospace}
 @media(max-width:640px){
@@ -151,23 +174,32 @@ function New-HtmlReport {
     [void]$sb.AppendLine('<style>' + (Get-ReportCss) + '</style>')
     [void]$sb.AppendLine('</head><body>')
 
-    # --- шапка
-    [void]$sb.AppendLine('<div class="top"><div class="top-in">')
-    [void]$sb.AppendLine((Get-BrandShield))
-    [void]$sb.AppendLine('  <div class="brand">')
-    [void]$sb.AppendLine('    <div class="brand-title">АНТИРИСК</div>')
-    [void]$sb.AppendLine('    <div class="brand-sub">ПРОВЕРКА КОНТРАГЕНТА</div>')
-    [void]$sb.AppendLine('    <div class="brand-sub2">ФИЗИЧЕСКОЕ ЛИЦО</div>')
+    # --- шапка (letterhead)
+    $badgeClass = Get-RiskBadgeClass $risk.Risk
+    [void]$sb.AppendLine('<div class="sheet">')
+    [void]$sb.AppendLine('<div class="letterhead">')
+    [void]$sb.AppendLine('  <div class="lh-brand">')
+    [void]$sb.AppendLine('    <div class="lh-shield">' + (Get-BrandShield) + '</div>')
+    [void]$sb.AppendLine('    <div class="lh-title">')
+    [void]$sb.AppendLine('      <div><span class="n">АНТИРИСК</span></div>')
+    [void]$sb.AppendLine('      <div class="lh-sub">ПРОВЕРКА КОНТРАГЕНТА</div>')
+    [void]$sb.AppendLine('      <div class="lh-sub2">ФИЗИЧЕСКОЕ ЛИЦО</div>')
+    [void]$sb.AppendLine('    </div>')
     [void]$sb.AppendLine('  </div>')
-    [void]$sb.AppendLine('</div></div>')
+    [void]$sb.AppendLine('  <div class="lh-right">')
+    if (-not [string]::IsNullOrEmpty($full)) {
+        [void]$sb.AppendLine('    <div class="lh-meta"><b>' + (ConvertTo-HtmlSafe $full) + '</b>' +
+            $(if (-not [string]::IsNullOrEmpty($birth)) { '<br>Дата рождения: ' + (ConvertTo-HtmlSafe $birth) } else { '' }) + '</div>')
+    }
+    [void]$sb.AppendLine('    <div class="risk-pill risk-' + $badgeClass + '"><i></i>Риск: ' + (ConvertTo-HtmlSafe $risk.Risk) + '</div>')
+    [void]$sb.AppendLine('  </div>')
+    [void]$sb.AppendLine('</div>')
     [void]$sb.AppendLine('<div class="wrap">')
 
-    # --- итог
-    $badgeClass = Get-RiskBadgeClass $risk.Risk
+    # --- итог (сводка в теле; риск уже показан в шапке-пилюле)
     [void]$sb.AppendLine('<div class="card">')
     [void]$sb.AppendLine('  <div class="risk">')
-    [void]$sb.AppendLine('    <div class="risk-badge ' + $badgeClass + '">Риск: ' + (ConvertTo-HtmlSafe $risk.Risk) + '</div>')
-    [void]$sb.AppendLine('    <div class="risk-meta">Баллы: ' + $risk.Score + ' из порога ' + $risk.Threshold +
+    [void]$sb.AppendLine('    <div class="risk-meta"><b>Баллы: ' + $risk.Score + ' из порога ' + $risk.Threshold + '</b>' +
         ' &middot; Проверено автоматически: ' + $risk.CheckedCount +
         ' &middot; Вручную: ' + $risk.ManualCount + '</div>')
     [void]$sb.AppendLine('  </div>')
@@ -286,9 +318,8 @@ function New-HtmlReport {
                 $fsspTable = $r.Extra['Table']
                 $rows = @($fsspTable.Items)
                 if ($rows.Count -gt 0) {
-                    [void]$sb.AppendLine('        <details style="margin-top:10px">')
-                    [void]$sb.AppendLine('          <summary style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em">Подробно</summary>')
-                    [void]$sb.AppendLine('          <table style="margin-top:8px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>')
+                    [void]$sb.AppendLine('        <div style="margin-top:12px;font-weight:700;font-size:13px;color:#1B3A5C">Исполнительные производства:</div>')
+                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>')
                     foreach ($ip in $rows) {
                         [void]$sb.AppendLine('            <tr>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Number) + '</td>')
@@ -297,8 +328,7 @@ function New-HtmlReport {
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Type) + '</td>')
                         [void]$sb.AppendLine('            </tr>')
                     }
-                    [void]$sb.AppendLine('          </table>')
-                    [void]$sb.AppendLine('        </details>')
+                    [void]$sb.AppendLine('        </table>')
                 }
             }
             [void]$sb.AppendLine('      </td>')
@@ -392,7 +422,9 @@ function New-HtmlReport {
     [void]$sb.AppendLine('Сформировано: ' + (Get-Date).ToString('dd.MM.yyyy HH:mm') + $(if ([string]::IsNullOrWhiteSpace($ver)) { '' } else { ' &middot; версия ' + (ConvertTo-HtmlSafe $ver) }))
     [void]$sb.AppendLine('</div>')
 
-    [void]$sb.AppendLine('</div></body></html>')
+    [void]$sb.AppendLine('</div>')   # /.wrap
+    [void]$sb.AppendLine('</div>')   # /.sheet
+    [void]$sb.AppendLine('</body></html>')
 
     return $sb.ToString()
 }

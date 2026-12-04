@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.1'
+$ScriptVersion = '3.5.2'
 
 # ---------------------------------------------------------------- модули
 
@@ -374,12 +374,19 @@ function Get-FormCss {
     return @'
 :root{
   --brand-dark:#0F3460; --brand-accent:#2E86DE; --ink:#1A1A1A; --muted:#666666;
-  --line:#D1D5DB; --bg:#E9F1FA; --card:#FFFFFF;
+  --line:#E3E9EF; --bg:#0d2c46; --card:#FFFFFF;
   --ok:#1E8E4E; --warn:#C77700; --bad:#C62828; --blue:#2E86DE;
   --radius:12px;
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Segoe UI Variable',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+body{margin:0;background-color:var(--bg);
+  background-image:
+    radial-gradient(1100px 640px at 18% -10%, rgba(105,196,232,.55) 0%, rgba(105,196,232,0) 62%),
+    radial-gradient(900px 560px at 88% 8%, rgba(88,176,220,.42) 0%, rgba(88,176,220,0) 60%),
+    radial-gradient(1200px 700px at 60% 118%, rgba(9,41,68,.72) 0%, rgba(9,41,68,0) 66%),
+    linear-gradient(172deg,#4CABDA 0%, #3E9CD2 20%, #2E82BC 46%, #1F6396 72%, #14527E 100%);
+  background-attachment:fixed;
+  color:var(--ink);font-family:'Segoe UI','Segoe UI Variable',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
 .wrap{max-width:960px;margin:0 auto 60px;padding:0 20px}
 
 /* ---------- шапка (по левому краю) ---------- */
@@ -387,8 +394,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Sego
 .logo{display:flex;align-items:center;gap:20px}
 .logo .icon{width:104px;height:116px;display:block;flex:none}
 .brand{display:flex;flex-direction:column;justify-content:center}
-.title{color:var(--brand-dark);font-family:'Segoe UI','Segoe UI Variable',Tahoma,Arial,sans-serif;font-size:50px;font-weight:700;text-decoration:underline;letter-spacing:.5px;margin:0;line-height:1.05}
-.subtitle{color:#1A1A1A;font-family:Arial,'Helvetica Neue',sans-serif;font-size:14px;line-height:1.4;margin:8px 0 0;letter-spacing:.2px}
+.title{color:#FFFFFF;font-family:'Segoe UI','Segoe UI Variable',Tahoma,Arial,sans-serif;font-size:50px;font-weight:800;text-decoration:underline;letter-spacing:.5px;margin:0;line-height:1.05;text-shadow:0 2px 14px rgba(6,28,48,.35)}
+.subtitle{color:rgba(255,255,255,.92);font-family:Arial,'Helvetica Neue',sans-serif;font-size:14px;line-height:1.4;margin:8px 0 0;letter-spacing:.2px}
 .subtitle .sub2{font-size:10px;display:block}
 
 /* ---------- блок поиска (карточка до 600px) ---------- */
@@ -479,9 +486,9 @@ tbody tr:last-child td{border-bottom:none}
 .btn.small{padding:9px 18px;font-size:14px}
 .foot{font-size:12px;color:var(--muted);margin-top:8px}
 .site-foot{max-width:960px;margin:0 auto;padding:0 20px 34px;text-align:center}
-.site-foot .legal-link{font-size:13px;color:var(--brand-accent);text-decoration:none;border-bottom:1px solid rgba(46,134,222,.4);padding-bottom:1px;cursor:pointer}
-.site-foot .legal-link:hover{color:var(--brand-dark);border-bottom-color:var(--brand-dark)}
-.site-foot .site-ver{display:block;margin-top:10px;font-size:12px;color:var(--muted)}
+.site-foot .legal-link{font-size:13px;color:rgba(255,255,255,.85);text-decoration:none;border-bottom:1px solid rgba(255,255,255,.35);padding-bottom:1px;cursor:pointer}
+.site-foot .legal-link:hover{color:#FFFFFF;border-bottom-color:#FFFFFF}
+.site-foot .site-ver{display:block;margin-top:10px;font-size:12px;color:rgba(255,255,255,.55)}
 .legal-page .legal-txt{font-size:14px;color:var(--ink);line-height:1.6}
 .legal-page .legal-txt p{margin:0 0 12px}
 .legal-page .legal-txt p:last-child{margin-bottom:0}
@@ -495,6 +502,42 @@ tbody tr:last-child td{border-bottom:none}
 .hist-table tbody tr:hover{background:#F4F8FC}
 .mono{font-family:Consolas,'Cascadia Mono',monospace}
 @media(max-width:640px){.wrap{padding:0 14px}.header{padding:28px 14px 20px}.search-block{padding:18px}.tabs{flex-direction:column}.tab{padding:11px 12px}}
+
+/* ---------- экран результата: подтверждение и список проверок ---------- */
+.res-panel{background:linear-gradient(135deg,#153A58,#1B5B8A);color:#fff;border-radius:var(--radius);padding:18px 22px;margin-bottom:16px;box-shadow:0 6px 20px -10px rgba(6,28,48,.5)}
+.res-panel .rp-top{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.res-panel .rp-title{font-size:13px;font-weight:800;letter-spacing:2.2px;text-transform:uppercase;color:#A8DBF4}
+.res-panel .rp-sub{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:10px}
+.res-panel .rp-sub .rp-name{font-size:21px;font-weight:800;letter-spacing:-.2px}
+.res-panel .rp-meta{font-size:12.5px;color:rgba(255,255,255,.82);display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px}
+.res-panel .rp-badge{font-size:12px;font-weight:700;color:#fff;border-radius:999px;padding:3px 12px;letter-spacing:.4px;text-transform:uppercase;white-space:nowrap}
+.res-panel .rp-badge.b-low{background:linear-gradient(135deg,#25A05C,#1E8E4E)}
+.res-panel .rp-badge.b-mid{background:linear-gradient(135deg,#D68A1B,#C77700)}
+.res-panel .rp-badge.b-high{background:linear-gradient(135deg,#DA3A3A,#C62828)}
+.res-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,420px);gap:16px;align-items:start;margin-bottom:16px}
+.res-layout .res-main{min-width:0}
+.res-layout .res-side{position:sticky;top:16px}
+.risk-hero{border-radius:var(--radius);padding:24px 22px;color:#fff;text-align:center;font-weight:800;font-size:24px;letter-spacing:.4px;box-shadow:0 10px 26px -12px rgba(0,0,0,.4)}
+.risk-hero.low{background:linear-gradient(135deg,#25A05C,#1E8E4E)}
+.risk-hero.mid{background:linear-gradient(135deg,#D68A1B,#C77700)}
+.risk-hero.high{background:linear-gradient(135deg,#DA3A3A,#C62828)}
+.risk-verdict{margin-top:14px;background:#F4F9FD;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--ink)}
+.risk-verdict.warn{background:#FFF6E6;color:#7A4B00;border-color:#F3DBAC}
+.risk-verdict ul{margin:6px 0 0;padding-left:18px}
+.risk-meta{font-size:13px;color:var(--muted);margin-top:10px;line-height:1.5}
+.autocheck{display:flex;flex-direction:column}
+.ac-row{display:flex;align-items:flex-start;gap:14px;padding:12px 4px;border-bottom:1px solid #EFF3F7;position:relative}
+.fssp-pop-wrap{display:inline-block}
+.fssp-pop{position:absolute;left:0;top:100%;z-index:80;display:none;width:100%;background:var(--card);border:1px solid #D4E0EB;border-radius:12px;box-shadow:0 16px 38px -12px rgba(6,28,48,.35);padding:14px 16px;box-sizing:border-box}
+.fssp-pop-wrap.open .fssp-pop{display:block}
+.ac-row:last-child{border-bottom:none}
+.ac-name{flex:none;width:36%;font-weight:700;color:var(--brand-dark);font-size:14px}
+.ac-body{flex:1;min-width:0;font-size:14px;color:var(--ink)}
+.ac-body .ok{color:#177954}
+.ac-body .bad{color:#A9352C;font-weight:600}
+.ac-body .warn{color:#7A4B00}
+.req-det{margin-top:12px;padding:12px 14px;background:#F4F9FD;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--muted)}
+@media(max-width:880px){.res-layout{grid-template-columns:1fr}.res-layout .res-side{position:static}.ac-row{flex-direction:column;gap:6px}.ac-name{width:auto}}
 '@
 }
 
@@ -942,53 +985,131 @@ function Get-ResultPage {
 
     $parts = New-Object System.Collections.ArrayList
 
-    # --- итог
-    $head = '<div class="card"><div class="risk">' +
-            '<div class="risk-badge ' + $badgeClass + '">Риск: ' + (ConvertTo-HtmlText $risk.Risk) + '</div>' +
-            '<div class="risk-meta">Баллы: ' + $risk.Score + ' из порога ' + $risk.Threshold +
-            ' &middot; проверено автоматически: ' + $risk.CheckedCount +
-            ' &middot; вручную: ' + $risk.ManualCount + '</div></div>'
-    if ($risk.Reasons.Count -gt 0) {
-        $head += '<div class="alert warn" style="margin-top:16px;margin-bottom:0"><b>Почему такой уровень:</b><ul style="margin:8px 0 0;padding-left:20px">'
-        foreach ($r in $risk.Reasons) { $head += '<li>' + (ConvertTo-HtmlText $r) + '</li>' }
-        $head += '</ul></div>'
+    # --- панель результата (шапка проверки)
+    $birthTxt = ''
+    if ($person.ContainsKey('birth_date') -and -not [string]::IsNullOrEmpty($person['birth_date'])) {
+        $birthTxt = ' &middot; ' + (ConvertTo-HtmlText $person['birth_date'])
     }
-    $head += '</div>'
+    $innTxt = ''
+    if ($person.ContainsKey('inn') -and -not [string]::IsNullOrEmpty($person['inn'])) {
+        $innTxt = ' &middot; ИНН <span class="mono">' + (ConvertTo-HtmlText $person['inn']) + '</span>'
+    }
+    $head = '<div class="res-panel"><div class="rp-top">' +
+            '<div class="rp-title">Результат проверки</div>' +
+            '<div class="rp-badge ' + $(if ($badgeClass -eq 'low') { 'b-low' } elseif ($badgeClass -eq 'mid') { 'b-mid' } else { 'b-high' }) + '">' + (ConvertTo-HtmlText $risk.Risk) + '</div></div>' +
+            '<div class="rp-sub"><span class="rp-name">' + (ConvertTo-HtmlText $full) + '</span></div>' +
+            '<div class="rp-meta">' +
+            'Дата проверки: ' + $Result.Started.ToString('dd.MM.yyyy HH:mm') +
+            ' &middot; Заняло: ' + $Result.ElapsedSec + ' с' +
+            $innTxt + '</div></div>'
     [void]$parts.Add($head)
 
-    # --- кто проверялся
-    $who = '<div class="card"><h2>Кого проверяли</h2><div class="person">'
+    # --- основная область: список проверок + справа панель результата и «Кого проверяли»
+    $main = '<div class="card"><h2>Автоматические проверки</h2><div class="autocheck">'
+    $auto = @($Result.Results | Where-Object { $_.Status -ne 'manual' })
+    foreach ($r in $auto) {
+        $state = 'ok'
+        $icon = 'не найдено'
+        if ($r.Status -eq 'found') {
+            $state = 'bad'
+            $icon = 'НАЙДЕНО'
+        } elseif ($r.Status -eq 'error' -or $r.Status -eq 'captcha') {
+            $state = 'warn'
+            $icon = 'недоступно'
+        } elseif ($r.Status -eq 'not_found') {
+            $state = 'ok'
+            $icon = 'не найдено'
+        }
+        $detailHtml = ConvertTo-HtmlText $r.Detail
+        $detailHtml = $detailHtml.Replace("`r`n", '<br>').Replace("`n", '<br>')
+        $acBody = '<div class="' + $state + '">' + $detailHtml + '</div>'
+        # Для ФССП-долгов, если есть разобранная таблица производств, добавляем
+        # сворачиваемый блок «Подробно» ВНУТРИ строки.
+        if ($r.Source -eq 'fssp_debts' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
+            $fsspTable = $r.Extra['Table']
+            $rows = @($fsspTable.Items)
+            if ($rows.Count -gt 0) {
+                $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
+                $acBody += '<div class="fssp-pop"><table style="font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>'
+                foreach ($ip in $rows) {
+                    $acBody += '<tr><td>' + (ConvertTo-HtmlText $ip.Number) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ip.Ending) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ip.Type) + '</td></tr>'
+                }
+                $acBody += '</table></div></div>'
+            }
+        }
+        $main += '<div class="ac-row"><div class="ac-name">' + (ConvertTo-HtmlText (Get-SourceLabel $r.Source)) + '</div><div class="ac-body">' + $acBody + '</div></div>'
+    }
+    $main += '</div></div>'
+
+    # --- правая колонка: «Кого проверяли» + плашка риска
+    $side = '<div class="res-side">'
+    $ved = ''
+    if ($risk.Reasons.Count -gt 0) {
+        $ved = '<div class="risk-verdict' + $(if ($risk.Risk -ne 'НИЗКИЙ') { ' warn' } else { '' }) + '"><b>Почему такой уровень:</b><ul>'
+        foreach ($r in $risk.Reasons) { $ved += '<li>' + (ConvertTo-HtmlText $r) + '</li>' }
+        $ved += '</ul></div>'
+    } else {
+        $ved = '<div class="risk-verdict"><b>По выбранным критериям признаки риска не выявлены.</b></div>'
+    }
+    $side += '<div class="card"><h2>Кого проверяли</h2><div class="person">'
     if (-not [string]::IsNullOrEmpty($full)) {
         $fioMark = ''
         if ($Result.FioAuto) {
             $fioMark = ' <span class="pill warn">определено по ИНН</span>'
         }
-        $who += '<div class="k">ФИО</div><div><b>' + (ConvertTo-HtmlText $full) + '</b>' + $fioMark + '</div>'
+        $side += '<div class="k">ФИО</div><div><b>' + (ConvertTo-HtmlText $full) + '</b>' + $fioMark + '</div>'
     }
     if ($person.ContainsKey('birth_date') -and -not [string]::IsNullOrEmpty($person['birth_date'])) {
-        $who += '<div class="k">Дата рождения</div><div>' + (ConvertTo-HtmlText $person['birth_date']) + '</div>'
+        $side += '<div class="k">Дата рождения</div><div>' + (ConvertTo-HtmlText $person['birth_date']) + '</div>'
     }
     if ($person.ContainsKey('inn') -and -not [string]::IsNullOrEmpty($person['inn'])) {
-        $who += '<div class="k">ИНН</div><div class="mono">' + (ConvertTo-HtmlText $person['inn']) + '</div>'
+        $side += '<div class="k">ИНН</div><div class="mono">' + (ConvertTo-HtmlText $person['inn']) + '</div>'
     }
-    $who += '<div class="k">Дата проверки</div><div>' + $Result.Started.ToString('dd.MM.yyyy HH:mm') + '</div>'
-    $who += '<div class="k">Заняло</div><div>' + $Result.ElapsedSec + ' с</div>'
-    $who += '</div>'
+    $side += '<div class="k">Дата проверки</div><div>' + $Result.Started.ToString('dd.MM.yyyy HH:mm') + '</div>'
+    $side += '<div class="k">Заняло</div><div>' + $Result.ElapsedSec + ' с</div>'
+    $side += '</div></div>'
 
-    # ФИО не определилось - показываем причину прямо здесь, чтобы не искать её в логах
+    # ФИО не определилось - показываем причину в правой колонке
     if ([string]::IsNullOrEmpty($full) -and $Result.Resolved -ne $null) {
         $rs = $Result.Resolved
         $why = [string]$rs.Detail
         if ([string]::IsNullOrEmpty($why)) { $why = 'причина не указана' }
-        $who += '<div class="alert warn" style="margin:16px 0 0">'
-        $who += '<b>ФИО по ИНН определить не удалось</b><br>'
-        $who += '<span style="font-size:14px">' + (ConvertTo-HtmlText $why) + '</span><br>'
-        $who += '<span style="font-size:13px">Источники, которым нужно ФИО, остались непроверенными. '
-        $who += 'Проверить вручную: <a href="https://egrul.nalog.ru/index.html" target="_blank" rel="noopener">egrul.nalog.ru</a></span>'
-        $who += '</div>'
+        $side += '<div class="alert warn" style="margin-top:16px">'
+        $side += '<b>ФИО по ИНН определить не удалось</b><br>'
+        $side += '<span style="font-size:14px">' + (ConvertTo-HtmlText $why) + '</span><br>'
+        $side += '<span style="font-size:13px">Источники, которым нужно ФИО, остались непроверенными. '
+        $side += 'Проверить вручную: <a href="https://egrul.nalog.ru/index.html" target="_blank" rel="noopener">egrul.nalog.ru</a></span>'
+        $side += '</div>'
     }
-    $who += '</div>'
-    [void]$parts.Add($who)
+    $side += '<div class="risk-hero ' + $badgeClass + '" style="margin-top:16px">Риск: ' + (ConvertTo-HtmlText $risk.Risk) + '</div>' +
+             '<div class="risk-meta">Баллы: ' + $risk.Score + ' из порога ' + $risk.Threshold +
+             ' &middot; проверено автоматически: ' + $risk.CheckedCount +
+             ' &middot; вручную: ' + $risk.ManualCount + '</div>' +
+             $ved
+    $side += '</div>'
+
+    $layout = '<div class="res-layout"><div class="res-main">' + $main
+
+    # --- реквизиты (идут сразу после «Автоматические проверки» в левой колонке)
+    if ($Result.Requisites -ne $null -and $Result.Requisites.Checks.Count -gt 0) {
+        $q = '<div class="card" style="margin-top:16px"><h2>Проверка реквизитов</h2><table>' +
+             '<tr><th style="width:34%">Что проверяли</th><th style="width:18%">Результат</th><th>Детали</th></tr>'
+        foreach ($c in $Result.Requisites.Checks) {
+            $cls = 'ok'
+            if ($c.Status -eq 'warn') { $cls = 'bad' } elseif ($c.Status -eq 'info') { $cls = 'info' }
+            $q += '<tr><td>' + (ConvertTo-HtmlText $c.Title) + '</td>'
+            $q += '<td><span class="pill ' + $cls + '">' + (ConvertTo-HtmlText $c.Status) + '</span></td>'
+            $q += '<td>' + (ConvertTo-HtmlText $c.Detail) + '</td></tr>'
+        }
+        $q += '</table></div>'
+        $layout += $q
+    }
+
+    $layout += '</div>' + $side + '</div>'
+    [void]$parts.Add($layout)
 
     # --- ALARM
     if ($Result.Requisites -ne $null -and $Result.Requisites.HasAlarm) {
@@ -1018,40 +1139,6 @@ function Get-ResultPage {
         }
         $cap += '</div>'
         [void]$parts.Add($cap)
-    }
-
-    # --- автоматические
-    $auto = @($Result.Results | Where-Object { $_.Status -ne 'manual' })
-    if ($auto.Count -gt 0) {
-        $t = '<div class="card"><h2>Автоматические проверки</h2><table>' +
-             '<tr><th style="width:34%">Источник</th><th style="width:22%">Результат</th><th>Что найдено</th></tr>'
-        foreach ($r in $auto) {
-            $t += '<tr><td><b>' + (ConvertTo-HtmlText (Get-SourceLabel $r.Source)) + '</b></td>'
-            $t += '<td>' + (Get-StatusPill -Status $r.Status -Critical ([bool]$r.Critical)) + '</td>'
-            $detailHtml = ConvertTo-HtmlText $r.Detail
-            $detailHtml = $detailHtml.Replace("`r`n", '<br>').Replace("`n", '<br>')
-            $t += '<td>' + $detailHtml
-            # Для ФССП-долгов, если есть разобранная таблица производств, добавляем
-            # сворачиваемый блок «Подробно» (управляется кнопкой-<summary>) ВНУТРИ ячейки.
-            if ($r.Source -eq 'fssp_debts' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
-                $fsspTable = $r.Extra['Table']
-                $rows = @($fsspTable.Items)
-                if ($rows.Count -gt 0) {
-                    $t += '<details style="margin-top:10px"><summary style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em">Подробно</summary>'
-                    $t += '<table style="margin-top:8px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>'
-                    foreach ($ip in $rows) {
-                        $t += '<tr><td>' + (ConvertTo-HtmlText $ip.Number) + '</td>' +
-                              '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
-                              '<td>' + (ConvertTo-HtmlText $ip.Ending) + '</td>' +
-                              '<td>' + (ConvertTo-HtmlText $ip.Type) + '</td></tr>'
-                    }
-                    $t += '</table></details>'
-                }
-            }
-            $t += '</td></tr>'
-        }
-        $t += '</table></div>'
-        [void]$parts.Add($t)
     }
 
     # --- ручные блоки
@@ -1103,21 +1190,6 @@ function Get-ResultPage {
         [void]$parts.Add($m)
     }
 
-    # --- реквизиты
-    if ($Result.Requisites -ne $null -and $Result.Requisites.Checks.Count -gt 0) {
-        $q = '<div class="card"><h2>Проверка реквизитов</h2><table>' +
-             '<tr><th style="width:34%">Что проверяли</th><th style="width:18%">Результат</th><th>Детали</th></tr>'
-        foreach ($c in $Result.Requisites.Checks) {
-            $cls = 'ok'
-            if ($c.Status -eq 'warn') { $cls = 'bad' } elseif ($c.Status -eq 'info') { $cls = 'info' }
-            $q += '<tr><td>' + (ConvertTo-HtmlText $c.Title) + '</td>'
-            $q += '<td><span class="pill ' + $cls + '">' + (ConvertTo-HtmlText $c.Status) + '</span></td>'
-            $q += '<td>' + (ConvertTo-HtmlText $c.Detail) + '</td></tr>'
-        }
-        $q += '</table></div>'
-        [void]$parts.Add($q)
-    }
-
     # --- действия
     # Кнопки: «Скачать отчёт» (PDF) и «Новая проверка».
     # «Открыть полный отчёт» убрана: карта рисков уже показана на этой странице,
@@ -1131,6 +1203,12 @@ function Get-ResultPage {
 
     $js = @'
 (function(){
+  document.querySelectorAll('.fssp-tog').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var wrap = btn.closest('.fssp-pop-wrap');
+      if (wrap) { wrap.classList.toggle('open'); }
+    });
+  });
   document.querySelectorAll('.captcha').forEach(function(box){
     var cid = box.getAttribute('data-cid');
     var rid = box.getAttribute('data-run-id') || '';
@@ -1411,11 +1489,24 @@ function Recompute-RunState {
     if ($script:Runs.ContainsKey($RunId)) { $st = $script:Runs[$RunId] }
     if ($null -eq $st) { return $null }
 
+    if ($st.Requisites -ne $null -and $st.Requisites.HasAlarm) {
+        $risk.Risk = 'ВЫСОКИЙ'
+        $risk.Reasons += 'реквизиты некорректны - проверка недостоверна'
+    }
+
+    # Если в долгах ФССП есть производства, оконченные по ст. 47 (признак
+    # банкротства), отражаем это в блоке «Банкротство». Здесь это нужно потому,
+    # что после решения капчи согласование ФССП пересобирается: блок банкротства,
+    # собранный до этого, мог остаться «не найдено» при реальном факте банкротства.
+    $out = Set-FsspBankruptcyMarker -Results $st.Results
+    if ($out -ne $null) { $st.Results = $out }
+
     $risk = Get-RiskScore -Results $st.Results
     if ($st.Requisites -ne $null -and $st.Requisites.HasAlarm) {
         $risk.Risk = 'ВЫСОКИЙ'
         $risk.Reasons += 'реквизиты некорректны - проверка недостоверна'
     }
+
     $summary = New-CheckSummary -Person $st.Person -Risk $risk -Results $st.Results -Requisites $st.Requisites
 
     return [pscustomobject]@{
