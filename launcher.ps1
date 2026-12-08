@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.2'
+$ScriptVersion = '3.5.3'
 
 # ---------------------------------------------------------------- модули
 
@@ -478,6 +478,19 @@ tbody tr:last-child td{border-bottom:none}
 .captcha .in{display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap}
 .captcha input{padding:9px 12px;border:1.5px solid var(--line);border-radius:8px;font-size:15px;width:170px}
 .captcha .msg{font-size:13px;margin-top:8px;min-height:18px}
+.capdock{position:fixed;left:12px;right:12px;bottom:12px;z-index:900;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 40px -10px rgba(6,28,48,.5);max-width:560px;margin:0 auto}
+.capdock-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:#F2F7FB;border-radius:var(--radius) var(--radius) 0 0}
+.capdock-title{font-weight:700;font-size:15px;color:var(--brand-dark)}
+.capdock-toggle{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:7px;width:28px;height:28px;font-size:18px;line-height:1;cursor:pointer;flex:none}
+.capdock-toggle:hover{background:#EAF3F9}
+.capdock-body{padding:14px 16px 16px}
+.capdock-body .hint{margin:0 0 12px}
+.capdock.open .capdock-body{display:block}
+.capdock.min .capdock-body{display:none}
+.capdock .captcha{background:#fff;margin-bottom:0;border:1px solid var(--line);border-radius:var(--radius)}
+.capdock.min{border-bottom:none}
+.capdock.min .capdock-head{border-bottom:none}
+.capdock-spacer{height:320px}
 .actions{display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--brand-dark);color:#fff;border:0;border-radius:8px;padding:12px 28px;font-size:15px;font-weight:600;font-family:inherit;cursor:pointer;transition:.15s;text-decoration:none}
 .btn:hover{background:#14406e}
@@ -1119,10 +1132,13 @@ function Get-ResultPage {
         [void]$parts.Add($al)
     }
 
-    # --- капчи
+    # --- капчи (плавающая панель внизу, повторно открывается после перезагрузки)
     $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' })
     if ($captchas.Count -gt 0) {
-        $cap = '<div class="card"><h2>Нужно ввести капчу</h2>' +
+        $cap = '<div class="capdock" id="capdock">' +
+               '<div class="capdock-head"><span class="capdock-title">Нужно ввести капчу</span>' +
+               '<button type="button" class="capdock-toggle" title="Свернуть / развернуть">&ndash;</button></div>' +
+               '<div class="capdock-body">' +
                '<p class="hint">ФССП просит подтвердить, что запрос делает человек. Введите код с картинки — проверка продолжится.</p>'
         foreach ($c in $captchas) {
             $cid = ''; $img = ''
@@ -1137,7 +1153,7 @@ function Get-ResultPage {
             $cap += '<button type="button" class="btn small cap-go">Проверить</button></div>'
             $cap += '<div class="msg"></div></div>'
         }
-        $cap += '</div>'
+        $cap += '</div></div>'
         [void]$parts.Add($cap)
     }
 
@@ -1201,6 +1217,11 @@ function Get-ResultPage {
     $acts += '<a class="btn ghost" href="/">Новая проверка</a></div>'
     [void]$parts.Add($acts)
 
+    # отступ внизу, чтобы плавающая панель капч не перекрывала кнопки
+    if (@($Result.Results | Where-Object { $_.Status -eq 'captcha' }).Count -gt 0) {
+        [void]$parts.Add('<div class="capdock-spacer"></div>')
+    }
+
     $js = @'
 (function(){
   document.querySelectorAll('.fssp-tog').forEach(function(btn){
@@ -1209,6 +1230,19 @@ function Get-ResultPage {
       if (wrap) { wrap.classList.toggle('open'); }
     });
   });
+  // Плавающая панель капч: всегда открыта при загрузке страницы с капчей,
+  // сворачивается кнопкой в заголовке, чтобы посмотреть отчёт.
+  var dock = document.getElementById('capdock');
+  if (dock) {
+    dock.classList.add('open');
+    var tg = dock.querySelector('.capdock-toggle');
+    if (tg) {
+      tg.addEventListener('click', function(){
+        dock.classList.toggle('min');
+        dock.classList.toggle('open');
+      });
+    }
+  }
   document.querySelectorAll('.captcha').forEach(function(box){
     var cid = box.getAttribute('data-cid');
     var rid = box.getAttribute('data-run-id') || '';
