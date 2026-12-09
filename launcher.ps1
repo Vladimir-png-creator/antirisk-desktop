@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.3'
+$ScriptVersion = '3.5.4'
 
 # ---------------------------------------------------------------- модули
 
@@ -1600,6 +1600,30 @@ function New-RunId {
 
 # ---------------------------------------------------------------- сервер
 
+function Hide-ConsoleWindow {
+    <# Прячет консольное окно текущего процесса (SW_HIDE = 0).
+       Работает независимо от того, как запущен launcher: через start-form.bat,
+       ярлык, 1_install.bat или напрямую. Если окна консоли нет (например,
+       запуск уже скрыт) - безопасно ничего не делает. #>
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ConHider {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+'@ -ErrorAction Stop
+        $hwnd = [ConHider]::GetConsoleWindow()
+        if ($hwnd -ne [IntPtr]::Zero) {
+            [void][ConHider]::ShowWindow($hwnd, 0) # SW_HIDE
+        }
+    } catch { # игнорируем: если не удалось спрятать, работаем дальше как раньше
+    }
+}
+
 function Test-PortFree {
     param([int]$Port)
     $probe = $null
@@ -1650,6 +1674,10 @@ Write-Host '   Остальные источники - отдельными бл
 Write-Host ''
 Write-Host '   Чтобы закрыть форму - закройте это окно или нажмите Ctrl+C.' -ForegroundColor DarkGray
 Write-Host ''
+
+# Прячем консольное окно: программа управляется из веб-формы.
+# Неважно, как её запустили (start-form.bat / ярлык / 1_install.bat / напрямую).
+Hide-ConsoleWindow
 
 # тихая проверка обновлений
 if (-not $NoUpdateCheck -and (Test-Path -LiteralPath $updateFolder)) {
@@ -2032,7 +2060,18 @@ while ($true) {
             Send-Html -Stream $stream -Html '<h1>404</h1><p><a href="/">На главную</a></p>' -Status 404 -StatusText 'Not Found'
         }
     } catch {
-        Write-Host ('   Ошибка обработки запроса: ' + $_.Exception.Message) -ForegroundColor Yellow
+        # Обрыв соединения (браузер закрыл вкладку / отменил скачивание / потерял сеть)
+        # — это не ошибка программы: писать в лог не нужно, клиента всё равно нет.
+        $msg = [string]$_.Exception.Message
+        $isAbort = ($msg -match 'read data from the transport connection' -or
+                    $msg -match 'write data to the transport connection' -or
+                    $msg -match 'connection.*(closed|reset|aborted|failed to respond)' -or
+                    $msg -match 'Existing connection was forcibly closed' -or
+                    $_.Exception.InnerException -ne $null -and
+                        ([string]$_.Exception.InnerException.Message -match 'read data from the transport connection'))
+        if (-not $isAbort) {
+            Write-Host ('   Ошибка обработки запроса: ' + $msg) -ForegroundColor Yellow
+        }
     } finally {
         if ($stream -ne $null) { try { $stream.Dispose() } catch { } }
         if ($client -ne $null) { try { $client.Close() } catch { } }
