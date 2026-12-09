@@ -180,7 +180,22 @@ function Invoke-AllSources {
         }
         $cheko = $null
         if ($bkrNeedCheko) { $cheko = Test-ChekoRegistries -Person $Person -Key 'bankruptcy' }
-        if ($bkrNeedCheko -and $cheko -ne $null) { $bkr = $cheko }
+        if ($bkrNeedCheko -and $cheko -ne $null) {
+            # ЧЕКО стал источником. Сохраняем пометку Федресурса-подтверждения из
+            # предварительного результата, чтобы рендер показал ссылку на Федресурс.
+            $fedrConfirm = $null
+            if ($bkr -ne $null -and $bkr.Extra -ne $null -and $bkr.Extra.ContainsKey('FedresursConfirm')) {
+                $fedrConfirm = $bkr.Extra['FedresursConfirm']
+            }
+            $bkr = $cheko
+            if ($fedrConfirm -ne $null) {
+                $mergedExtra = @{ FedresursConfirm = $fedrConfirm }
+                if ($cheko.Extra -ne $null -and $cheko.Extra -is [hashtable]) {
+                    foreach ($k in $cheko.Extra.Keys) { if (-not $mergedExtra.ContainsKey($k)) { $mergedExtra[$k] = $cheko.Extra[$k] } }
+                }
+                $bkr.Extra = $mergedExtra
+            }
+        }
         if ($bkr -eq $null) {
             $bkr = New-ManualResult -Key 'bankruptcy' -Person $Person -Reason 'Ошибка проверки банкротства'
         }

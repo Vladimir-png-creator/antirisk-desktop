@@ -422,3 +422,88 @@ function Test-FedresursBankruptcy {
         -Detail $detail -Link $script:FedresursUrl -Query ($inn + ' / ' + $full) `
         -Extra @{ Mode = $res.Mode }
 }
+
+function Test-FedresursConfirm {
+    <# Дополнительная проверка банкротства через публичный сайт Федресурса
+       (bankrot.fedresurs.ru) по ИНН/ФИО, БЕЗ авторизации и ключей.
+
+       Зачем: официальный API ЕФРСБ (fedresurs.ps1 / Test-FedresursBankruptcy)
+       требует логин/пароль и может не дать ответа (нет кредов, 403, demo-контур).
+       Публичный сайт отдаёт карточку должника всем без ключей - но защищён
+       Qrator, поэтому скриптовый запрос часто ловит капчу/SPA-оболочку.
+
+       Функция тихая (исключений наружу не бросает) и возвращает:
+       {
+         Status : 'ok' | 'manual',
+         Found  : $true | $false   (если Status=ok: есть ли банкротство по ИНН),
+         Detail : текст для отчёта,
+         Link   : ссылка на Федресурс с уже подставленным ИНН,
+         Confirmed : $true | $false  (Status=ok и запрос действительно вернул данные)
+       }
+       Если Федресурс не дал данных (капча/SPA/ошибка/таймаут) - Status='manual',
+       Found=$false, Confirmed=$false: программе это НЕ ломает проверку, а лишь
+       подсказывает «можно перепроверить по ссылке». #>
+    param($Person, [string]$Inn = '')
+
+    $out = [pscustomobject]@{ Status = 'manual'; Found = $false; Detail = ''; Link = ''; Confirmed = $false }
+
+    $full = ''
+    if ($Person -ne $null) { $full = Get-FullName $Person }
+    if ([string]::IsNullOrEmpty($full) -and $Person -ne $null -and $Person.ContainsKey('inn')) {
+        $full = ([string]$Person['inn']).Trim()
+    }
+    $digits = ($Inn -replace '[^\d]', '')
+
+    # Ссылка с уже подставленным ИНН (для ручного перехода): ищем по ИНН.
+    # Федресурс ищет и по ИНН в поле поиска сайта.
+    $baseLink = 'https://bankrot.fedresurs.ru/search?query=' + [System.Uri]::EscapeDataString($digits)
+    $out.Link = $baseLink
+    if ([string]::IsNullOrEmpty($digits)) {
+        $out.Detail = 'Для проверки на Федресурсе нужен ИНН'
+        return $out
+    }
+
+    Wait-Polite
+
+    # Тихий запрос к публичному Федресурсу. Любая ошибка => manual, без падения.
+    $resp = $null
+    try {
+        $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        $resp = Invoke-HttpGet -Url $baseLink -TimeoutSec 20 -Headers @{ 'User-Agent' = $ua; 'Accept' = 'text/html,application/xhtml+xml,*/*' }
+    } catch {
+        $out.Detail = 'Федресурс не ответил на проверку'
+        return $out
+    }
+
+    # Qrator / капча / SPA-оболочка: данных нет. Это НЕ результат "не найдено",
+    # а невозможность проверить - ведём к ручному переходу по ссылке.
+    $body = ''
+    if ($resp -ne $null -and $resp.Ok -and -not [string]::IsNullOrEmpty($resp.Text)) { $body = [string]$resp.Text }
+    $looksBlocked = ($resp -eq $null -or -not $resp.Ok -or $resp.StatusCode -in @(401, 403, 429) -or
+                     $body -match 'qauth_|captcha|Are you a human|__qrator|g-recaptcha|hCaptcha|DataDome' -or
+                     $body -notmatch 'банкрот|банкротство|bankrupt|должник')
+
+    if ($looksBlocked) {
+        # Не смогли проверить автоматически - предложим ручной переход по ссылке.
+        $out.Detail = 'Федресурс не пропустил автоматическую проверку. При необходимости перепроверьте через Федресурс по ссылке'
+        return $out
+    }
+
+    # Дошли сюда - Федресурс ответил данными (капчи нет).
+    # Честно определяем: есть ли в ответе признаки банкротства по этому ИНН.
+    $out.Confirmed = $true
+    $out.Status = 'ok'
+    $needle = $digits
+    $found = $body -match ($needle -replace '([\\\.\+\*\?\[\^\]\$\(\)\{\}\=\!\<\>\|\:\-])', '\$1')
+    $byBankrupt = $body -match 'банкрот|банкротство|несостоятельн|процедура банкротства'
+    # «Найдено» только если в ответе есть и ИНН, и явный признак банкротства,
+    # либо явная формулировка отсутствия (чтобы не гадать по однофамильцам).
+    if ($body -match 'записей не найдено|ничего не найдено|не найдено|0 результат|по запросу ничего') {
+        $out.Found = $false
+    } elseif ($found -and $byBankrupt) {
+        $out.Found = $true
+    } else {
+        $out.Found = $false
+    }
+    return $out
+}

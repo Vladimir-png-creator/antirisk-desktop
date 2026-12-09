@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.4'
+$ScriptVersion = '3.5.5'
 
 # ---------------------------------------------------------------- модули
 
@@ -1036,6 +1036,20 @@ function Get-ResultPage {
         $detailHtml = ConvertTo-HtmlText $r.Detail
         $detailHtml = $detailHtml.Replace("`r`n", '<br>').Replace("`n", '<br>')
         $acBody = '<div class="' + $state + '">' + $detailHtml + '</div>'
+        # Дополнительная пометка Федресурса (проверка-подтверждение) для банкротства:
+        # если Федресурс не пропустил автоматически - предлагаем перепроверить по ссылке.
+        if ($r.Source -eq 'bankruptcy' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('FedresursConfirm')) {
+            $fc = $r.Extra['FedresursConfirm']
+            # Показываем «перепроверить по ссылке», когда Федресурс не пропустил
+            # автоматическую проверку (статус manual/заблокировано) или не подтвердил.
+            $blocked = ($fc -eq $null -or -not $fc.Confirmed)
+            if ($blocked) {
+                $fLink = ''
+                if ($fc -ne $null -and $fc.PSObject.Properties.Name -contains 'Link') { $fLink = [string]$fc.Link }
+                if ([string]::IsNullOrEmpty($fLink)) { $fLink = $script:FedresursUrl }
+                $acBody += '<div style="margin-top:8px;font-size:12px;color:#7A4B00">Федресурс автоматической проверке не поддался. При необходимости перепроверьте: <a href="' + (ConvertTo-HtmlText $fLink) + '" target="_blank" rel="noopener" style="color:#0F3460;text-decoration:underline">Федресурс (по ИНН)</a></div>'
+            }
+        }
         # Для ФССП-долгов, если есть разобранная таблица производств, добавляем
         # сворачиваемый блок «Подробно» ВНУТРИ строки.
         if ($r.Source -eq 'fssp_debts' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {

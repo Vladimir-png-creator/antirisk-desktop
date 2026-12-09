@@ -13,29 +13,83 @@ $script:ChekoSearchUrl = 'https://checko.ru/search'
 $script:EgrulUrl = 'https://egrul.nalog.ru/'
 
 function Test-Bankruptcy {
-    <# Проверка сведений о банкротстве через официальный API ЕФРСБ.
-       Раньше здесь была заглушка со ссылкой на ручную проверку, потому что
-       прямой сайт закрыт защитой от роботов.
+    <# Проверка сведений о банкротстве.
 
-       У ЕФРСБ есть документированный REST API (спецификация v1.7.3), который
-       ищет должников по ИНН и ФИО - ровно то, что нужно. Реализация в модуле
-       fedresurs.ps1. Если доступ к API не настроен, функция честно вернёт
-       статус manual с объяснением, а не сделает вид, что проверила. #>
+       Основной путь - официальный API ЕФРСБ (fedresurs.ps1): ищет по ИНН/ФИО.
+       Запасной (в engine.ps1) - ЧЕКО и признак ст.47 ФССП. Эти пути уже дают
+       честный результат и влияют на риск.
+
+       Дополнительно здесь же делается «подтверждение через публичный Федресурс»
+       (bankrot.fedresurs.ru) БЕЗ ключей: если Федресурс пропустил без капчи и
+       подтвердил банкротство, это добавляется к результату. Если основной путь
+       не дал ответа, а Федресурс подтвердил банкротство - результат поднимается
+       в found+критический, чтобы риск его учёл. Функция тихая: если Федресурс
+       не пропустил (капча/SPA), ничего не ломает - просто оставляет пометку
+       «можно перепроверить по ссылке». #>
     param($Person, [string]$Root = '')
 
-    # Если модуль ЕФРСБ подключён - используем его
+    # --- Основной путь: официальный API ЕФРСБ (или статус manual, если модуля нет)
+    $main = $null
     if (Get-Command Test-FedresursBankruptcy -ErrorAction SilentlyContinue) {
-        return (Test-FedresursBankruptcy -Person $Person -Root $Root)
+        $main = Test-FedresursBankruptcy -Person $Person -Root $Root
+    } else {
+        $full0 = Get-FullName $Person
+        $inn0 = ''
+        if ($Person.ContainsKey('inn')) { $inn0 = ([string]$Person['inn']).Trim() }
+        $main = New-SourceResult -Source 'bankruptcy' -Status 'manual' `
+            -Detail 'Модуль проверки ЕФРСБ не подключён. Проверьте вручную на Федресурсе' `
+            -Link $script:FedresursUrl -Query ($inn0 + ' / ' + $full0)
     }
 
-    # Модуль не подключён - сообщаем честно
-    $full = Get-FullName $Person
-    $inn = ''
-    if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+    # --- Дополнительное подтверждение публичным Федресурсом (без ключей)
+    $confirm = $null
+    if (Get-Command Test-FedresursConfirm -ErrorAction SilentlyContinue) {
+        $inn = ''
+        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+        $confirm = Test-FedresursConfirm -Person $Person -Inn $inn
+    }
 
-    return New-SourceResult -Source 'bankruptcy' -Status 'manual' `
-        -Detail 'Модуль проверки ЕФРСБ не подключён. Проверьте вручную на Федресурсе' `
-        -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
+    # Главный результат. Ref-объект, чтобы удобно дополнять Extra.
+    $result = $main
+    if ($result -eq $null) {
+        $full = Get-FullName $Person
+        $inn = ''
+        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+        $result = New-SourceResult -Source 'bankruptcy' -Status 'error' `
+            -Detail 'Ошибка проверки банкротства' -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
+    }
+
+    # Пишем данные о подтверждении Федресурсом в Extra (для рендера пометки).
+    if ($confirm -ne $null) {
+        $extra = @{ FedresursConfirm = $confirm }
+        # Сохраняем старые ключи Extra, если они были
+        if ($result.Extra -ne $null -and $result.Extra -is [hashtable]) {
+            foreach ($k in $result.Extra.Keys) { if (-not $extra.ContainsKey($k)) { $extra[$k] = $result.Extra[$k] } }
+        }
+        $result.Extra = $extra
+    }
+
+    # --- Учёт в риске по договорённой логике:
+    # Если Федресурс подтвердил банкротство, а основной путь не дал «найдено» -
+    # поднимаем результат до found+критический, чтобы риск учёл реальный факт.
+    if ($confirm -ne $null -and $confirm.Confirmed -and $confirm.Found) {
+        if ($main -eq $null -or $main.Status -ne 'found') {
+            $full = Get-FullName $Person
+            $inn = ''
+            if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+            $result = New-SourceResult -Source 'bankruptcy' -Status 'found' -Critical $true `
+                -Detail 'Сведения о банкротстве подтверждены данными Федресурса' `
+                -Link $confirm.Link -Query ($inn + ' / ' + $full) `
+                -Extra @{ FedresursConfirm = $confirm }
+        } else {
+            # Основной путь уже нашёл - к детали добавим подтверждение, риск уже учтён.
+            if (-not [string]::IsNullOrEmpty($result.Detail)) {
+                $result.Detail = $result.Detail + ' (подтверждено данными Федресурса)'
+            }
+        }
+    }
+
+    return $result
 }
 
 # ---------------------------------------------------------------- ЧЕКО-резерв реестров

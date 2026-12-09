@@ -317,6 +317,18 @@ function New-HtmlReport {
             # Открываем ячейку «Что найдено»; если для источника есть таблица производств,
             # сворачиваемый блок «Подробно» добавляется ВНУТРИ ячейки, под сводным текстом.
             [void]$sb.AppendLine('      <td>' + $detailHtml)
+            # Дополнительная пометка Федресурса (проверка-подтверждение) для банкротства:
+            # если Федресурс не пропустил автоматически - предлагаем перепроверить по ссылке.
+            if ($r.Source -eq 'bankruptcy' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('FedresursConfirm')) {
+                $fc = $r.Extra['FedresursConfirm']
+                $blocked = ($fc -eq $null -or -not $fc.Confirmed)
+                if ($blocked) {
+                    $fLink = ''
+                    if ($fc -ne $null -and $fc.PSObject.Properties.Name -contains 'Link') { $fLink = [string]$fc.Link }
+                    if ([string]::IsNullOrEmpty($fLink)) { $fLink = $script:FedresursUrl }
+                    [void]$sb.AppendLine('<div style="margin-top:8px;font-size:12px;color:#7A4B00">Федресурс автоматической проверке не поддался. При необходимости перепроверьте: <a href="' + (ConvertTo-HtmlSafe $fLink) + '" target="_blank" rel="noopener" style="color:#0F3460">Федресурс (по ИНН)</a></div>')
+                }
+            }
             if ($r.Source -eq 'fssp_debts' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
                 $fsspTable = $r.Extra['Table']
                 $rows = @($fsspTable.Items)
