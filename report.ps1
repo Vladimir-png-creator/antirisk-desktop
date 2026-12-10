@@ -66,7 +66,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font
 .risk-badge.low{background:linear-gradient(135deg,#25A05C,var(--ok))}
 .risk-badge.mid{background:linear-gradient(135deg,#D68A1B,var(--warn))}
 .risk-badge.high{background:linear-gradient(135deg,#DA3A3A,var(--bad))}
-.risk-meta{font-size:13px;color:var(--muted)}
+.risk-meta{font-size:14px;color:var(--ink);font-weight:600}
 .person{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:15px}
 .person .k{color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:14px}

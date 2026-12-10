@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.5'
+$ScriptVersion = '3.5.6'
 
 # ---------------------------------------------------------------- модули
 
@@ -225,7 +225,7 @@ function Get-GithubReleaseInfo {
         $ver = $tag
         if ($ver -match '^v(?<num>[0-9])') { $ver = $ver.Substring(1) }
         $out.Version = $ver
-        $out.Files = @('launcher.ps1','check.ps1','core.ps1','requisites.ps1','resolve.ps1','cache.ps1','sources_auto.ps1','fedresurs.ps1','fns_registry.ps1','sources_manual.ps1','engine.ps1','report.ps1','pdf.ps1')
+        $out.Files = @('launcher.ps1','check.ps1','core.ps1','requisites.ps1','resolve.ps1','cache.ps1','sources_auto.ps1','fedresurs.ps1','fns_registry.ps1','sources_manual.ps1','engine.ps1','report.ps1','pdf.ps1','favicon.png')
         $out.Error = ''
     } catch {
         $out.Ok = $false; $out.Error = $_.Exception.Message
@@ -291,6 +291,50 @@ function Invoke-GithubUpdate {
             continue
         }
         Write-Host ('  Скачиваю: ' + $name) -ForegroundColor DarkGray
+
+        # Бинарный файл (favicon.png): качаем через curl в файл как есть,
+        # проверку синтаксиса не делаем (это картинка, а не скрипт).
+        $isBinary = ($name -eq 'favicon.png')
+        if ($isBinary) {
+            $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('fav_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
+            $curlPath = Get-CurlPath
+            if (-not [string]::IsNullOrEmpty($curlPath)) {
+                & $curlPath -s -S -o $tmpPng -A $script:UserAgent --max-time 30 $remoteUrl 2>$null
+            }
+            $okBin = $false
+            if (Test-Path -LiteralPath $tmpPng) {
+                $head = [System.IO.File]::ReadAllBytes($tmpPng)
+                # PNG сигнатура: 89 50 4E 47 0D 0A 1A 0A
+                if ($head.Length -ge 8 -and $head[0] -eq 0x89 -and $head[1] -eq 0x50 -and $head[2] -eq 0x4E -and $head[3] -eq 0x47) {
+                    $okBin = $true
+                }
+            }
+            if (-not $okBin) {
+                Write-Host ('    не удалось скачать ' + $name) -ForegroundColor Red
+                if (Test-Path -LiteralPath $tmpPng) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
+                $failed += $name
+                continue
+            }
+            # резервная копия текущей версии
+            if (Test-Path -LiteralPath $target) {
+                $backup = $target + '.bak'
+                try { Copy-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop }
+                catch { Write-Host ('    не удалось сделать .bak: ' + $_.Exception.Message) -ForegroundColor Yellow }
+            }
+            try {
+                [System.IO.File]::Copy($tmpPng, $target, $true)
+                [System.IO.File]::WriteAllText($target + '.marker', '', (New-Object System.Text.UTF8Encoding($false)))
+                Remove-Item -LiteralPath ($target + '.marker') -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue
+                $downloaded += $name
+            } catch {
+                Write-Host ('    не удалось записать: ' + $_.Exception.Message) -ForegroundColor Red
+                Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue
+                $failed += $name
+            }
+            continue
+        }
+
         $rq = Invoke-HttpGet -Url $remoteUrl -TimeoutSec 30
         if (-not $rq.Ok) {
             Write-Host ('    нет ответа: ' + $rq.Error) -ForegroundColor Red
@@ -301,12 +345,6 @@ function Invoke-GithubUpdate {
             Write-Host ('    не прошёл проверку синтаксиса - не ставлю.') -ForegroundColor Red
             $failed += $name
             continue
-        }
-        # резервная копия текущей версии (если файл есть)
-        if (Test-Path -LiteralPath $target) {
-            $backup = $target + '.bak'
-            try { Copy-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop }
-            catch { Write-Host ('    не удалось сделать .bak: ' + $_.Exception.Message) -ForegroundColor Yellow }
         }
         try {
             [System.IO.File]::WriteAllText($target, $rq.Text, (New-Object System.Text.UTF8Encoding($true)))
@@ -452,7 +490,7 @@ body{margin:0;background-color:var(--bg);
 .risk{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .risk-badge{padding:10px 22px;border-radius:12px;color:#fff;font-weight:750;font-size:16px}
 .risk-badge.low{background:#1E8E4E}.risk-badge.mid{background:#C77700}.risk-badge.high{background:#C62828}
-.risk-meta{font-size:13px;color:var(--muted)}
+.risk-meta{font-size:14px;color:var(--ink);font-weight:600}
 .person{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:15px}
 .person .k{color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:14px}
@@ -537,7 +575,7 @@ tbody tr:last-child td{border-bottom:none}
 .risk-verdict{margin-top:14px;background:#F4F9FD;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--ink)}
 .risk-verdict.warn{background:#FFF6E6;color:#7A4B00;border-color:#F3DBAC}
 .risk-verdict ul{margin:6px 0 0;padding-left:18px}
-.risk-meta{font-size:13px;color:var(--muted);margin-top:10px;line-height:1.5}
+.risk-meta{font-size:14px;color:var(--ink);font-weight:600;margin-top:10px;line-height:1.5}
 .autocheck{display:flex;flex-direction:column}
 .ac-row{display:flex;align-items:flex-start;gap:14px;padding:12px 4px;border-bottom:1px solid #EFF3F7;position:relative}
 .fssp-pop-wrap{display:inline-block}
@@ -562,6 +600,7 @@ function Get-PageShell {
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.png" type="image/png">
 <title>{{TITLE}}</title><style>{{CSS}}</style></head>
 <body>
 <header class="header">
@@ -1388,13 +1427,34 @@ function Send-HttpResponse {
     $head = "HTTP/1.1 $Status $StatusText`r`n" +
             "Content-Type: $ContentType; charset=utf-8`r`n" +
             "Content-Length: $($Body.Length)`r`n" +
-            "Cache-Control: no-store, must-revalidate`r`n"
+            "Cache-Control: no-store, must-revalidate`r`n" +
+            "X-Content-Type-Options: nosniff`r`n"
     foreach ($k in $ExtraHeaders.Keys) { $head += ($k + ': ' + $ExtraHeaders[$k] + "`r`n") }
     $head += "Connection: close`r`n`r`n"
     $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
     $Stream.Write($headBytes, 0, $headBytes.Length)
     if ($Body.Length -gt 0) { $Stream.Write($Body, 0, $Body.Length) }
     $Stream.Flush()
+}
+
+function Build-ContentDisposition {
+    <# Собирает заголовок Content-Disposition для скачивания с правильным именем.
+       Указываем и файл с русским именем через filename* (UTF-8), и ASCII-фолбэк
+       filename= (латиницей без расширения), чтобы браузеры гарантированно взяли
+       кириллическое имя, а не подставляли дефолтное "report.pdf". #>
+    param([string]$FileName)
+    if ([string]::IsNullOrWhiteSpace($FileName)) {
+        return 'attachment; filename="report.pdf"; filename*=UTF-8''''report.pdf'
+    }
+    # Для filename= (ASCII) берём транслит/чистую латиницу + расширение;
+    # кириллица идёт только через filename*.
+    $ext = [System.IO.Path]::GetExtension($FileName)   # .pdf / .html
+    $nameOnly = [System.IO.Path]::GetFileNameWithoutExtension($FileName)
+    # Транслит имени: простой ASCII-фолбэк ANTIRISK_<без пробелов и кириллицы>_<хвост>
+    $asciiName = 'ANTIRISK_report' + $ext
+    # Юникод-имя: всё как есть (АНТИРИСК_ФИО_дата + расширение), URL-кодированное
+    $utfName = [System.Uri]::EscapeDataString($FileName)
+    return ('attachment; filename="{0}"; filename*=UTF-8''''{1}' -f $asciiName, $utfName)
 }
 
 function Send-Html {
@@ -1572,8 +1632,13 @@ function Recompute-RunState {
 
 function Save-RunReport {
     <# Сохраняет HTML-отчёт по состоянию прогона и возвращает путь.
-       Вызывается и при первой проверке, и после каждой решённой капчи,
-       чтобы файл всегда отражал актуальную картину. #>
+       Вызывается и при первой проверке, и после каждой решённой капчи.
+
+       Важно: для одного прогона (RunId) HTML-файл создаётся один раз, а затем
+       ПЕРЕЗАПИСЫВАЕТСЯ той же строкой. Так по одной проверке в папке out
+       остаётся одноитоговый HTML (последний, без капч), а не по файлу на
+       каждую капчу. Раньше каждый вызов делал новый файл со штампом времени,
+       и при вводе нескольких капч папка out засорялась черновиками. #>
     param([string]$RunId, $Result)
 
     try {
@@ -1588,9 +1653,18 @@ function Save-RunReport {
             $who = $inn
         }
         $safe = [regex]::Replace($who, '[\\/:*?"<>|]', '_')
-        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
-        $fname = 'АНТИРИСК_' + $safe + '_' + $stamp + '.html'
-        $fpath = Join-Path $outDir $fname
+
+        # Переиспользуем уже выбранный путь для этого RunId, если он есть:
+        # перезаписываем тот же файл, а не создаём новый с новым штампом.
+        $fpath = ''
+        if (-not [string]::IsNullOrEmpty($RunId) -and $script:ReportFiles.ContainsKey($RunId) -and
+            -not [string]::IsNullOrEmpty([string]$script:ReportFiles[$RunId])) {
+            $fpath = [string]$script:ReportFiles[$RunId]
+        } else {
+            $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+            $fname = 'АНТИРИСК_' + $safe + '_' + $stamp + '.html'
+            $fpath = Join-Path $outDir $fname
+        }
 
         [void](Save-HtmlReport -Result $Result -OutputPath $fpath)
         $script:ReportFiles[$RunId] = $fpath
@@ -1765,8 +1839,14 @@ while ($true) {
         Write-Host ('   ' + $method + ' ' + $target) -ForegroundColor DarkGray
 
         # --- главная
-        if ($routePath -eq '/favicon.ico') {
-            Send-HttpResponse -Stream $stream -Status 204 -StatusText 'No Content' -ContentType 'image/x-icon' -Body (New-Object byte[] 0)
+        if ($routePath -eq '/favicon.png' -or $routePath -eq '/favicon.ico') {
+            $icoPath = Join-Path $root 'favicon.png'
+            if (Test-Path -LiteralPath $icoPath) {
+                $icoBytes = [System.IO.File]::ReadAllBytes($icoPath)
+                Send-HttpResponse -Stream $stream -ContentType 'image/png' -Body $icoBytes
+            } else {
+                Send-HttpResponse -Stream $stream -Status 204 -StatusText 'No Content' -ContentType 'image/png' -Body (New-Object byte[] 0)
+            }
         }
         elseif ($method -eq 'GET' -and $routePath -eq '/') {
             Send-Html -Stream $stream -Html (Get-FormPage)
@@ -2022,30 +2102,38 @@ while ($true) {
 
             # download=1 - отдаём PDF (карта рисков). Без параметра - HTML как раньше.
             if ($download -eq '1') {
-                $pdfPath = [System.IO.Path]::ChangeExtension($fpath, '.pdf')
+                # PDF формируем во временный файл (не в папку out), отдаём в браузер
+                # и удаляем: постоянный PDF-файл в папке не храним. Пользователь
+                # смотрит PDF в браузере и сохраняет куда нужно; повторно PDF
+                # можно сформировать при открытии отчёта из истории.
+                $pdfPath = [System.IO.Path]::GetTempFileName()
+                [System.IO.Path]::ChangeExtension($pdfPath, '.pdf') | Out-Null
+                $pdfPath = [System.IO.Path]::ChangeExtension($pdfPath, '.pdf')
 
-                # PDF печатаем при первом запросе и переиспользуем, если уже есть
-                if (-not (Test-Path -LiteralPath $pdfPath)) {
-                    Write-Host '   Печатаю PDF-отчёт...' -ForegroundColor DarkGray
-                    $pr = Save-HtmlToPdf -HtmlPath $fpath -PdfPath $pdfPath -TimeoutSec 60
-                    if (-not $pr.Ok) {
-                        Write-Host ('   PDF не создан: ' + $pr.Error) -ForegroundColor Yellow
-                    }
+                Write-Host '   Печатаю PDF-отчёт...' -ForegroundColor DarkGray
+                $pr = Save-HtmlToPdf -HtmlPath $fpath -PdfPath $pdfPath -TimeoutSec 60
+                if (-not $pr.Ok) {
+                    Write-Host ('   PDF не создан: ' + $pr.Error) -ForegroundColor Yellow
                 }
 
                 if (Test-Path -LiteralPath $pdfPath) {
                     $bytes = [System.IO.File]::ReadAllBytes($pdfPath)
-                    $fname = [System.IO.Path]::GetFileName($pdfPath)
+                    # Имя для скачивания берём из имени HTML, но с расширением .pdf
+                    $fname = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFileName($fpath), '.pdf')
+                    $cd = Build-ContentDisposition -FileName $fname
                     Send-HttpResponse -Stream $stream -ContentType 'application/pdf' -Body $bytes `
-                        -ExtraHeaders @{ 'Content-Disposition' = ('attachment; filename*=UTF-8''''{0}''' -f [System.Uri]::EscapeDataString($fname)) }
+                        -ExtraHeaders @{ 'Content-Disposition' = $cd }
+                    # Удаляем временный PDF после отправки
+                    try { Remove-Item -LiteralPath $pdfPath -Force -ErrorAction Stop } catch { }
                     continue
                 }
 
                 # PDF не получился - отдаём HTML, чтобы кнопка не была мёртвой
                 Write-Host '   Отдаю HTML вместо PDF (PDF недоступен)' -ForegroundColor Yellow
                 $bytes = [System.IO.File]::ReadAllBytes($fpath)
+                $cd = Build-ContentDisposition -FileName ([System.IO.Path]::GetFileName($fpath))
                 Send-HttpResponse -Stream $stream -ContentType 'text/html' -Body $bytes `
-                    -ExtraHeaders @{ 'Content-Disposition' = ('attachment; filename*=UTF-8''''{0}''' -f [System.Uri]::EscapeDataString([System.IO.Path]::GetFileName($fpath))) }
+                    -ExtraHeaders @{ 'Content-Disposition' = $cd }
                 continue
             }
 
