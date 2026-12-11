@@ -891,3 +891,154 @@ function Resolve-FsspCaptcha {
         -Detail 'ФССП вернул неожиданный ответ после ввода капчи. Проверьте вручную' `
         -Link 'https://fssp.gov.ru/iss/ip'
 }
+
+function Test-FsspApiAssist {
+    <# Автоматическая проверка исполнительных производств ФССП через API-шлюз
+       api-assist (fssp_api). Шлюз обходит капчу ФССП и отдаёт JSON по
+       ФИО + дате рождения.
+
+       Используется, когда задан ключ api-assist (тот же, что для банкротства/арбитража)
+       И у человека есть дата рождения. Без ключа или без даты ФССП остаётся
+       на текущем пути (с капчей/ручной проверкой).
+
+       Возвращает New-SourceResult для 'fssp_debts':
+       - found: есть производства; в Extra.Table - таблица (как у обычной ФССП,
+                та же структура Number/Sum/Ending/Type), чтобы ст.47-маркер
+                банкротства и рендер таблицы работали как раньше.
+       - not_found: производств нет.
+       - manual/error: шлюз не сработал/нет данных - вызывающая сторона решит,
+         оставить ли это или пойти по обычному пути. #>
+    param($Person, [string]$Key = '', [string]$Root = '')
+
+    # Нужны ФИО и дата рождения (обязательные для шлюза).
+    $last = ''; $first = ''; $middle = ''; $dob = ''
+    if ($Person -ne $null) {
+        if ($Person.ContainsKey('last_name')) { $last = ([string]$Person['last_name']).Trim() }
+        if ($Person.ContainsKey('first_name')) { $first = ([string]$Person['first_name']).Trim() }
+        if ($Person.ContainsKey('middle_name')) { $middle = ([string]$Person['middle_name']).Trim() }
+        if ($Person.ContainsKey('birth_date')) { $dob = ([string]$Person['birth_date']).Trim() }
+    }
+
+    if ([string]::IsNullOrEmpty($last) -or [string]::IsNullOrEmpty($first) -or [string]::IsNullOrEmpty($dob)) {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail 'Для авто-проверки ФССП через api-assist нужны ФИО и дата рождения' `
+            -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $middle)
+    }
+    if ([string]::IsNullOrWhiteSpace($Key)) {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail 'Не задан ключ api-assist для авто-проверки ФССП' `
+            -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $middle)
+    }
+
+    Wait-Polite
+
+    # Дату приводим к YYYY-MM-DD (шлюз понимает dd.mm.YYYY и YYYY-mm-dd).
+    $dobParam = $dob
+    if ($dob -match '^(\d{1,2})\.(\d{1,2})\.(\d{4})$') { $dobParam = $matches[3] + '-' + $matches[2].PadLeft(2,'0') + '-' + $matches[1].PadLeft(2,'0') }
+
+    $base = 'https://service.api-assist.com/parser/fssp_api/search_fiz'
+    $parts = New-Object System.Collections.ArrayList
+    [void]$parts.Add('key=' + [System.Uri]::EscapeDataString($Key))
+    [void]$parts.Add('lastName=' + [System.Uri]::EscapeDataString($last))
+    [void]$parts.Add('firstName=' + [System.Uri]::EscapeDataString($first))
+    if (-not [string]::IsNullOrEmpty($middle)) { [void]$parts.Add('patronymic=' + [System.Uri]::EscapeDataString($middle)) }
+    [void]$parts.Add('dob=' + [System.Uri]::EscapeDataString($dobParam))
+    $url = $base + '?' + ($parts -join '&')
+
+    $resp = $null
+    try { $resp = Invoke-HttpGet -Url $url -TimeoutSec 30 -Headers @{ 'Accept' = 'application/json' } }
+    catch {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail 'Ошибка обращения к api-assist (ФССП): ' + $_.Exception.Message `
+            -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+    if ($resp -eq $null -or -not $resp.Ok) {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail 'api-assist (ФССП) не ответил на запрос' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    try { $data = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop } catch {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail 'Ответ api-assist (ФССП) не разобран' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    if ($data.PSObject.Properties.Name -contains 'done' -and [int]$data.done -ne 1) {
+        $err = 'api-assist (ФССП): запрос не выполнен'
+        if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty([string]$data.error)) { $err += ': ' + [string]$data.error }
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail $err -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+    if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty([string]$data.error)) {
+        return New-SourceResult -Source 'fssp_debts' -Status 'manual' `
+            -Detail ('api-assist (ФССП): ' + [string]$data.error) -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    $productions = @()
+    if ($data.PSObject.Properties.Name -contains 'result' -and $data.result -ne $null) { $productions = @($data.result) }
+
+    # Фильтр по точному ФИО и дате рождения (чтобы отсечь однофамильцев)
+    $needle = Get-NormalizedText ($last + ' ' + $first + ' ' + $middle)
+    $dobNorm = ($dobParam -replace '[^\d]', '')
+    $matched = New-Object System.Collections.ArrayList
+    $sumTotal = 0.0
+    foreach ($p in $productions) {
+        $dName = ''
+        if ($p.PSObject.Properties.Name -contains 'debtor_name') { $dName = [string]$p.debtor_name }
+        $dDob = ''
+        if ($p.PSObject.Properties.Name -contains 'debtor_dob') { $dDob = ([string]$p.debtor_dob) -replace '[^\d]', '' }
+        $nameOk = $false
+        if (-not [string]::IsNullOrEmpty($dName)) {
+            $dh = Get-NormalizedText $dName
+            $nameOk = ($dh.Contains($needle) -or $needle.Contains($dh))
+        }
+        $dobOk = ($dDob -eq $dobNorm)
+        if ($nameOk -and $dobOk) { [void]$matched.Add($p) }
+    }
+
+    if (@($matched).Count -eq 0) {
+        return New-SourceResult -Source 'fssp_debts' -Status 'not_found' `
+            -Detail 'В ФССП исполнительных производств не найдено (api-assist)' `
+            -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $dob)
+    }
+
+    # Строим таблицу в формате обычной ФССП (Number/Sum/Ending/Type) для рендера и ст.47.
+    $items = New-Object System.Collections.ArrayList
+    $byEnding = @{}
+    foreach ($p in $matched) {
+        $num = ''; if ($p.PSObject.Properties.Name -contains 'process_title') { $num = [string]$p.process_title }
+        $ending = ''; if ($p.PSObject.Properties.Name -contains 'stop_reason') { $ending = [string]$p.stop_reason }
+        $type = ''; if ($p.PSObject.Properties.Name -contains 'document_type') { $type = [string]$p.document_type }
+        $sum = 0.0
+        if ($p.PSObject.Properties.Name -contains 'subjects') {
+            foreach ($s in @($p.subjects)) {
+                if ($s -ne $null -and $s.PSObject.Properties.Name -contains 'title' -and ([string]$s.title) -match 'Сумма долга' -and $s.PSObject.Properties.Name -contains 'sum') {
+                    try {
+                        $sumStr = (([string]$s.sum) -replace '[^\d\.]','').Trim('.')
+                        if (-not [string]::IsNullOrEmpty($sumStr)) { $sum = [double]::Parse($sumStr, [Globalization.CultureInfo]::InvariantCulture) }
+                    } catch { $sum = 0.0 }
+                }
+            }
+        }
+        $sumTotal += $sum
+        if (-not [string]::IsNullOrEmpty($ending)) {
+            $keyIdx = ($byEnding.Keys | Where-Object { $_ -eq $ending } | Select-Object -First 1)
+            if ($null -eq $keyIdx) { $byEnding[$ending] = 1 } else { $byEnding[$ending] = [int]$byEnding[$ending] + 1 }
+        }
+        [void]$items.Add([pscustomobject]@{ Number = $num; Sum = $sum; Ending = $ending; Type = $type })
+    }
+
+    $table = [pscustomobject]@{
+        Total = @($matched).Count
+        Sum   = $sumTotal
+        Items = @($items)
+        ByType = @{}
+        ByEnding = $byEnding
+        Parsed = $true
+    }
+
+    $detail = 'В ФССП найдено исполнительных производств: ' + @($matched).Count + ', общая сумма: ' + (Format-FsspMoney $table.Sum) + ' (api-assist)'
+
+    return New-SourceResult -Source 'fssp_debts' -Status 'found' `
+        -Detail $detail -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $dob) `
+        -Extra @{ Count = @($matched).Count; Sum = $sumTotal; Table = $table; Mode = 'api_assist'; Source = 'api_assist' }
+}

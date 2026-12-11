@@ -15,20 +15,48 @@ $script:EgrulUrl = 'https://egrul.nalog.ru/'
 function Test-Bankruptcy {
     <# Проверка сведений о банкротстве.
 
-       Основной путь - официальный API ЕФРСБ (fedresurs.ps1): ищет по ИНН/ФИО.
-       Запасной (в engine.ps1) - ЧЕКО и признак ст.47 ФССП. Эти пути уже дают
-       честный результат и влияют на риск.
-
-       Дополнительно здесь же делается «подтверждение через публичный Федресурс»
-       (bankrot.fedresurs.ru) БЕЗ ключей: если Федресурс пропустил без капчи и
-       подтвердил банкротство, это добавляется к результату. Если основной путь
-       не дал ответа, а Федресурс подтвердил банкротство - результат поднимается
-       в found+критический, чтобы риск его учёл. Функция тихая: если Федресурс
-       не пропустил (капча/SPA), ничего не ломает - просто оставляет пометку
-       «можно перепроверить по ссылке». #>
+       Приоритет пути (по договорённости):
+       1) ЕСЛИ в fedresurs_config.json задан ключ api-assist (api_assist_key) -
+          идём через платный шлюз (Test-FedresursApiAssist). Он обходит Qrator
+          и даёт надёжный результат по ИНН/ФИО. Если шлюз вернул ответ - берём
+          его (found=критично, not_found=не найдено). Если шлюз не сработал
+          (нет ключа, лимит, сбой) - идём на обычный путь.
+       2) Обычный путь: официальный API ЕФРСБ (fedresurs.ps1) по ИНН/ФИО,
+          запасной (в engine.ps1) - ЧЕКО и признак ст.47 ФССП.
+       3) Дополнительно - подтверждение публичным Федресурсом (без ключей). #>
     param($Person, [string]$Root = '')
 
-    # --- Основной путь: официальный API ЕФРСБ (или статус manual, если модуля нет)
+    $full = Get-FullName $Person
+    $inn = ''
+    if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
+
+    # --- Путь 1: API-шлюз api-assist, если задан ключ
+    $apiKey = ''
+    if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) {
+        $cfg = Read-FedresursConfig -Root $Root
+        if ($cfg -ne $null -and -not [string]::IsNullOrWhiteSpace($cfg.ApiAssistKey)) {
+            $apiKey = $cfg.ApiAssistKey
+        }
+    }
+
+    if (-not [string]::IsNullOrEmpty($apiKey) -and (Get-Command Test-FedresursApiAssist -ErrorAction SilentlyContinue)) {
+        $gw = Test-FedresursApiAssist -Person $Person -Key $apiKey -Root $Root
+        if ($gw -ne $null -and $gw.Ok) {
+            # Шлюз дал ответ - берём его (found=критично, not_found=не найдено).
+            if ($gw.Found) {
+                return New-SourceResult -Source 'bankruptcy' -Status 'found' -Critical $true `
+                    -Detail $gw.Detail -Link $gw.Link -Query ($inn + ' / ' + $full) `
+                    -Extra @{ Mode = $gw.Mode }
+            } else {
+                return New-SourceResult -Source 'bankruptcy' -Status 'not_found' `
+                    -Detail $gw.Detail -Link $gw.Link -Query ($inn + ' / ' + $full) `
+                    -Extra @{ Mode = $gw.Mode }
+            }
+        }
+        # Шлюз не сработал (лимит/сбой) - молча идём на обычный путь.
+    }
+
+    # --- Путь 2 (обычный): официальный API ЕФРСБ (или manual, если модуля нет)
     $main = $null
     if (Get-Command Test-FedresursBankruptcy -ErrorAction SilentlyContinue) {
         $main = Test-FedresursBankruptcy -Person $Person -Root $Root
@@ -44,17 +72,12 @@ function Test-Bankruptcy {
     # --- Дополнительное подтверждение публичным Федресурсом (без ключей)
     $confirm = $null
     if (Get-Command Test-FedresursConfirm -ErrorAction SilentlyContinue) {
-        $inn = ''
-        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
         $confirm = Test-FedresursConfirm -Person $Person -Inn $inn
     }
 
     # Главный результат. Ref-объект, чтобы удобно дополнять Extra.
     $result = $main
     if ($result -eq $null) {
-        $full = Get-FullName $Person
-        $inn = ''
-        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
         $result = New-SourceResult -Source 'bankruptcy' -Status 'error' `
             -Detail 'Ошибка проверки банкротства' -Link $script:FedresursUrl -Query ($inn + ' / ' + $full)
     }
@@ -74,9 +97,6 @@ function Test-Bankruptcy {
     # поднимаем результат до found+критический, чтобы риск учёл реальный факт.
     if ($confirm -ne $null -and $confirm.Confirmed -and $confirm.Found) {
         if ($main -eq $null -or $main.Status -ne 'found') {
-            $full = Get-FullName $Person
-            $inn = ''
-            if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() }
             $result = New-SourceResult -Source 'bankruptcy' -Status 'found' -Critical $true `
                 -Detail 'Сведения о банкротстве подтверждены данными Федресурса' `
                 -Link $confirm.Link -Query ($inn + ' / ' + $full) `
@@ -90,6 +110,236 @@ function Test-Bankruptcy {
     }
 
     return $result
+}
+
+function Test-ArbitrApiAssist {
+    <# Автоматическая проверка арбитражных дел через API-шлюз api-assist (arbitr_api).
+       Стоит на kad.arbitr.ru: ищет дела, где человек участвует как ответчик/истец/
+       третье лицо/другое. Шлюз обходит защиту kad.arbitr.ru и отдаёт чистый JSON.
+
+       Используется, когда в fedresurs_config.json задан ключ api-assist (тот же,
+       что и для шлюза банкротства). Без ключа арбитраж остаётся ручным блоком.
+
+       Возвращает объект:
+       { Ok, Found, Level, Detail, Link, Table, Summary, Error }
+       - Ok=false        -> Error (нет ключа / лимит / ошибка шлюза) -> ручная проверка
+       - Ok=true, Found  -> найдены дела. Level: 'high'|'mid'
+       - Ok=true, !Found -> дел не найдено, not_found
+
+       Риск (как согласовано): 
+       - ВЫСОКИЙ если человек ответчик по банкротному делу ИЛИ по иску
+         банка/фин.организации/коллектора.
+       - СРЕДНИЙ если есть иные дела ответчиком/истцом, но без критичных.
+       Детали (сумма/тип) подтягиваем только для критичных дел (топ-N). #>
+    param($Person, [string]$Key = '', [string]$Root = '')
+
+    $out = [pscustomobject]@{ Ok = $false; Found = $false; Level = 'mid'; Detail = ''; Link = 'https://kad.arbitr.ru/'; Table = $null; Summary = ''; Error = '' }
+    if ([string]::IsNullOrWhiteSpace($Key)) { $out.Error = 'нет ключа api-assist'; return $out }
+
+    $inn = ''
+    $last = ''; $first = ''; $middle = ''
+    if ($Person -ne $null) {
+        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() -replace '[^\d]', '' }
+        if ($Person.ContainsKey('last_name')) { $last = ([string]$Person['last_name']).Trim() }
+        if ($Person.ContainsKey('first_name')) { $first = ([string]$Person['first_name']).Trim() }
+        if ($Person.ContainsKey('middle_name')) { $middle = ([string]$Person['middle_name']).Trim() }
+    }
+    $fullName = ($last + ' ' + $first + ' ' + $middle).Trim()
+    if ([string]::IsNullOrEmpty($inn) -and [string]::IsNullOrEmpty($fullName)) {
+        $out.Error = 'нет ИНН или ФИО для поиска по арбитражу'
+        return $out
+    }
+
+    Wait-Polite
+
+    # Поиск дел: параметр Inn принимает и ИНН, и наименование/ФИО.
+    $base = 'https://service.api-assist.com/parser/arbitr_api/search'
+    $parts = New-Object System.Collections.ArrayList
+    [void]$parts.Add('key=' + [System.Uri]::EscapeDataString($Key))
+    [void]$parts.Add('Inn=' + [System.Uri]::EscapeDataString($(if($inn){$inn}else{$fullName})))
+    $url = $base + '?' + ($parts -join '&')
+
+    $resp = $null
+    try { $resp = Invoke-HttpGet -Url $url -TimeoutSec 30 -Headers @{ 'Accept' = 'application/json' } }
+    catch { $out.Error = 'Ошибка обращения к api-assist (арбитраж): ' + $_.Exception.Message; return $out }
+    if ($resp -eq $null -or -not $resp.Ok) { $out.Error = 'api-assist (арбитраж) не ответил'; return $out }
+
+    try { $data = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop } catch { $out.Error = 'Ответ api-assist (арбитраж) не разобран'; return $out }
+
+    if ($data.PSObject.Properties.Name -contains 'Success' -and [int]$data.Success -ne 1) {
+        $out.Error = 'api-assist (арбитраж): запрос не выполнен'
+        if ($data.PSObject.Properties.Name -contains 'error') { $out.Error += ': ' + [string]$data.error }
+        return $out
+    }
+    if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty([string]$data.error)) {
+        $out.Error = 'api-assist (арбитраж): ' + [string]$data.error
+        return $out
+    }
+
+    $cases = @()
+    if ($data.PSObject.Properties.Name -contains 'Cases' -and $data.Cases -ne $null) { $cases = @($data.Cases) }
+    if ($cases.Count -eq 0) {
+        $out.Ok = $true; $out.Found = $false
+        $out.Detail = 'По арбитражным делам (kad.arbitr.ru) записей не найдено'
+        return $out
+    }
+
+    # Порог даты: последние 3 года
+    $cutoff = (Get-Date).AddYears(-3)
+
+    # Классифицируем дела. Определяем роль человека в каждом.
+    # Критичные (ВЫСОКИЙ): ответчик в банкротном деле ИЛИ ответчик по иску
+    # банка/фин.организации/коллектора.
+    $bankWords = 'банк|банк россии|коллект|втб|сбербан|альфа-банк|райффайзен|тинькофф|мкк|мфк|микрокредит|микрофинанс|кредит|газпромбанк|промсвязьбанк|россельхозбанк|хоум кредит|овк|поста банк'
+
+    # Сводка по ролям за 3 года
+    $cntResp3 = 0; $cntPl3 = 0; $cntOther3 = 0
+    $criticalCases = New-Object System.Collections.ArrayList   # дела для детального разбора (суммы)
+    $shownRows = New-Object System.Collections.ArrayList       # строки таблицы дел (номер, суд, тип, дата, роль)
+
+    foreach ($c in $cases) {
+        $startDate = ''
+        if ($c.PSObject.Properties.Name -contains 'StartDate') { $startDate = [string]$c.StartDate }
+        $in3years = $false
+        $dt = $null
+        if (-not [string]::IsNullOrEmpty($startDate)) {
+            try {
+                $dt = [datetime]::ParseExact($startDate, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+                if ($dt -ge $cutoff) { $in3years = $true }
+            } catch { $in3years = $false }
+        }
+
+        $role = $null  # role: 'respondent'|'plaintiff'|'third'|'other'|'unknown'
+        $isResp = Test-ArbitrPersonInRole -Case $c -Role 'Respondents' -Inn $inn -Name $fullName
+        $isPl  = Test-ArbitrPersonInRole -Case $c -Role 'Plaintiffs' -Inn $inn -Name $fullName
+        $isThird = Test-ArbitrPersonInRole -Case $c -Role 'Thirds' -Inn $inn -Name $fullName
+        $isOther = Test-ArbitrPersonInRole -Case $c -Role 'Others' -Inn $inn -Name $fullName
+        if ($isResp) { $role = 'respondent' } elseif ($isPl) { $role = 'plaintiff' } elseif ($isThird) { $role = 'third' } elseif ($isOther) { $role = 'other' }
+
+        $caseType = ''; if ($c.PSObject.Properties.Name -contains 'CaseType') { $caseType = [string]$c.CaseType }
+        $caseNum = ''; if ($c.PSObject.Properties.Name -contains 'CaseNumber') { $caseNum = [string]$c.CaseNumber }
+        $court = ''; if ($c.PSObject.Properties.Name -contains 'Court') { $court = [string]$c.Court }
+
+        # Критичные дела определяем в любом случае (банкротство ответчиком, иски банков/коллекторов):
+        # банкротное дело значимо независимо от возраста.
+        $isCritical = $false
+        if ($role -eq 'respondent') {
+            if ($caseType -eq 'Б') { $isCritical = $true }
+            else {
+                $plNames = @($c.Plaintiffs | ForEach-Object { if ($_ -ne $null -and $_.PSObject.Properties.Name -contains 'Name') { [string]$_.Name } })
+                foreach ($pn in $plNames) {
+                    if ($pn -match $bankWords) { $isCritical = $true; break }
+                }
+            }
+        }
+        if ($isCritical) { [void]$criticalCases.Add([pscustomobject]@{ CaseId = $c.CaseId; Number = $caseNum; Type = $caseType; Court = $court }) }
+
+        # В сводку за 3 года попадают только дела последних 3 лет
+        if (-not $in3years) { continue }
+
+        switch ($role) {
+            'respondent' { $cntResp3++ }
+            'plaintiff'  { $cntPl3++ }
+            default      { $cntOther3++ }
+        }
+
+        # Строка таблицы (только за 3 года)
+        $roleTxt = switch ($role) { 'respondent' { 'Ответчик' } 'plaintiff' { 'Истец' } 'third' { 'Третье лицо' } 'other' { 'Другое' } default { '—' } }
+        $caseTypeTxt = switch ($caseType) { 'Б' { 'Банкротство' } 'А' { 'Адм.' } 'Г' { 'Гражд.' } default { $caseType } }
+        [void]$shownRows.Add([pscustomobject]@{ Number = $caseNum; Court = $court; Type = $caseTypeTxt; Role = $roleTxt; Start = $startDate })
+    }
+
+    $out.Ok = $true
+
+    if ($cntResp3 -eq 0 -and $cntPl3 -eq 0 -and $cntOther3 -eq 0) {
+        $out.Found = $false
+        $out.Detail = 'По арбитражным делам (kad.arbitr.ru) за последние 3 года записей не найдено'
+        return $out
+    }
+
+    $out.Found = $true
+    $out.Table = @{ Items = @($shownRows) }
+    $out.Summary = 'Автопроверка арбитража: ответчик за 3 года — ' + $cntResp3 + ', истец — ' + $cntPl3 + ', другое — ' + $cntOther3
+
+    # Уровень риска
+    if (@($criticalCases).Count -gt 0) {
+        $out.Level = 'high'
+        # Детали только для критичных (топ-N): сумма/тип иска
+        $summText = ''
+        $detCount = 0
+        foreach ($cc in @($criticalCases)) {
+            if ($detCount -ge 5) { break }   # не более 5 детальных запросов на проверку
+            $det = Get-ArbitrCaseDetails -Key $Key -CaseId $cc.CaseId
+            if ($det -ne $null) { $summText += $det }
+            $detCount++
+        }
+        $out.Detail = 'Найдены значимые арбитражные дела (ответчик): банкротство и/или иски банков/коллекторов. Всего дел за 3 года: ' + ($cntResp3 + $cntPl3 + $cntOther3) + '. ' + $out.Summary + '.'
+        if (-not [string]::IsNullOrEmpty($summText)) { $out.Detail += $summText }
+    } else {
+        $out.Level = 'mid'
+        $out.Detail = 'Найдены арбитражные дела, но значимых (ответчик по банкротству / иски банков и коллекторов) нет. ' + $out.Summary + '. Требуется ручная перепроверка для определения уровня риска.'
+    }
+
+    return $out
+}
+
+function Test-ArbitrPersonInRole {
+    <# Проверяет, встречается ли человек (по ИНН или ФИО) в конкретной роли дела. #>
+    param($Case, [string]$Role, [string]$Inn, [string]$Name)
+    if ($Case -eq $null -or -not $Case.PSObject.Properties.Name -contains $Role) { return $false }
+    $list = @($Case.$Role)
+    if ($list.Count -eq 0) { return $false }
+    if (-not [string]::IsNullOrEmpty($Inn)) {
+        foreach ($it in $list) {
+            if ($it -ne $null -and $it.PSObject.Properties.Name -contains 'Inn' -and -not [string]::IsNullOrEmpty([string]$it.Inn)) {
+                if (([string]$it.Inn -replace '[^\d]','') -eq $Inn) { return $true }
+            }
+        }
+    }
+    if (-not [string]::IsNullOrEmpty($Name)) {
+        $needle = Get-NormalizedText $Name
+        foreach ($it in $list) {
+            if ($it -ne $null -and $it.PSObject.Properties.Name -contains 'Name') {
+                $hay = Get-NormalizedText ([string]$it.Name)
+                if (-not [string]::IsNullOrEmpty($hay) -and ($hay.Contains($needle) -or $needle.Contains($hay))) { return $true }
+            }
+        }
+    }
+    return $false
+}
+
+function Get-ArbitrCaseDetails {
+    <# Тянет детали дела по ID: тип/сумма исков, статус. Возвращает строку или $null. #>
+    param([string]$Key, [string]$CaseId)
+    if ([string]::IsNullOrEmpty($CaseId)) { return $null }
+    Wait-Polite
+    $url = 'https://service.api-assist.com/parser/arbitr_api/details_by_id?key=' + [System.Uri]::EscapeDataString($Key) + '&CaseId=' + [System.Uri]::EscapeDataString($CaseId)
+    try {
+        $resp = Invoke-HttpGet -Url $url -TimeoutSec 20 -Headers @{ 'Accept' = 'application/json' }
+        if ($resp -eq $null -or -not $resp.Ok) { return $null }
+        $d = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop
+        if (-not ($d.PSObject.Properties.Name -contains 'Success') -or [int]$d.Success -ne 1) { return $null }
+        if (-not ($d.PSObject.Properties.Name -contains 'Cases') -or @($d.Cases).Count -eq 0) { return $null }
+        $c = @($d.Cases)[0]
+        $num = ''; if ($c.PSObject.Properties.Name -contains 'CaseNumber') { $num = [string]$c.CaseNumber }
+        $state = ''; if ($c.PSObject.Properties.Name -contains 'State') { $state = [string]$c.State }
+        $sum = 0
+        if ($c.PSObject.Properties.Name -contains 'CaseInstances') {
+            foreach ($ci in @($c.CaseInstances)) {
+                if ($ci -ne $null -and $ci.PSObject.Properties.Name -contains 'InstanceEvents') {
+                    foreach ($ev in @($ci.InstanceEvents)) {
+                        if ($ev -ne $null -and $ev.PSObject.Properties.Name -contains 'ClaimSum') {
+                            $v = 0; if ([int]::TryParse([string]$ev.ClaimSum, [ref]$v)) { if ($v -gt $sum) { $sum = $v } }
+                        }
+                    }
+                }
+            }
+        }
+        $s = ' Дело ' + $num
+        if (-not [string]::IsNullOrEmpty($state)) { $s += ' (' + $state + ')' }
+        if ($sum -gt 0) { $s += ', сумма исковых требований: ' + $sum + ' руб.' }
+        return $s
+    } catch { return $null }
 }
 
 # ---------------------------------------------------------------- ЧЕКО-резерв реестров

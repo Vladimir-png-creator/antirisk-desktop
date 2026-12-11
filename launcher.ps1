@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.6'
+$ScriptVersion = '3.5.7'
 
 # ---------------------------------------------------------------- модули
 
@@ -544,6 +544,14 @@ tbody tr:last-child td{border-bottom:none}
 .legal-page .legal-txt p{margin:0 0 12px}
 .legal-page .legal-txt p:last-child{margin-bottom:0}
 .legal-back{margin:20px 0 0}
+.settings-form{margin:14px 0 6px;padding:16px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.settings-form .s-row{margin-bottom:12px}
+.settings-form label{display:block;font-size:13px;font-weight:600;color:var(--ink);margin-bottom:4px}
+.settings-form input[type=text],.settings-form input[type=password]{width:100%;max-width:460px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;font-size:14px;font-family:inherit;box-sizing:border-box}
+.settings-form .s-row-check{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink)}
+.settings-form .s-ok,.settings-form .s-err{margin:12px 0 8px;padding:9px 12px;border-radius:8px;font-size:14px}
+.settings-form .s-ok{background:#E6F5EC;color:#1E5C38;border:1px solid #BFE5CB}
+.settings-form .s-err{background:#FDECEC;color:#8E1F1F;border:1px solid #F5C6C6}
 .hist-search{margin-bottom:16px}
 .hist-table{margin-top:14px}
 .hist-table .hist-date{white-space:nowrap;color:var(--muted)}
@@ -885,6 +893,7 @@ function Get-LegalPage {
 # ---------------------------------------------------------------- сведения о продукте
 
 function Get-AboutPage {
+    param([string]$Message = '')
     $body = @'
 <section class="search-block legal-page">
   <h2 class="section-title">Сведения о продукте</h2>
@@ -900,6 +909,29 @@ function Get-AboutPage {
     <a href="/legal">«Правовая информация»</a>.</p>
   </div>
 
+  <h3 class="about-h">Подключение ЕФРСБ (банкротство)</h3>
+  <div class="legal-txt">
+    <p>Проверка банкротства может идти по одному из двух путей. Если указан ключ
+    <b>api-assist</b> — банкротство проверяется автоматически через платный шлюз
+    (service.api-assist.com), без капчи и ключей ЕФРСБ. Без ключа — по обычному
+    пути (официальный API ЕФРСБ → резерв → ссылка на ручную проверку).</p>
+  </div>
+  <form method="POST" action="/save-fedresurs-config" class="settings-form">
+    <div class="s-row"><label>Ключ api-assist (опционально)</label>
+      <input type="text" name="api_assist_key" value="{{API_ASSIST_KEY}}" placeholder="напр. 6c0487c8..."></div>
+    <div class="s-row"><label>Логин ЕФРСБ (опционально)</label>
+      <input type="text" name="login" value="{{LOGIN}}" autocomplete="off"></div>
+    <div class="s-row"><label>Пароль ЕФРСБ</label>
+      <input type="password" name="password" value="{{PASSWORD}}" autocomplete="off"></div>
+    <div class="s-row-check"><label><input type="checkbox" name="use_demo" {{USE_DEMO}}> Демо-контур (тестовые данные)</label></div>
+    {{MESSAGE}}
+    <p class="legal-back">
+      <button type="submit" class="btn small">Сохранить настройки</button>
+    </p>
+    <p class="foot">Ключ и пароль хранятся в файле fedresurs_config.json рядом с программой,
+    доступ только у владельца. Пустые поля не меняют уже сохранённые значения.</p>
+  </form>
+
   <h3 class="about-h">Поддержка</h3>
   <p class="legal-txt">Если возникла ошибка, скачайте диагностику и передайте файл разработчику.</p>
   <p class="legal-back">
@@ -911,7 +943,29 @@ function Get-AboutPage {
   <p class="legal-back"><a class="btn ghost small" href="/">На главную</a></p>
 </section>
 '@
+    # Подставляем текущие значения настроек ЕФРСБ
+    $loginV = ''; $passV = ''; $keyV = ''; $demo = ''
+    if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) {
+        $cfgNow = Read-FedresursConfig -Root $root
+        if ($cfgNow -ne $null) {
+            $loginV = [string]$cfgNow.Login
+            $passV  = [string]$cfgNow.Password
+            if ($cfgNow.PSObject.Properties.Name -contains 'ApiAssistKey') { $keyV = [string]$cfgNow.ApiAssistKey }
+            if ($cfgNow.UseDemo) { $demo = 'checked' }
+        }
+    }
     $body = $body.Replace('{{VERSION}}', $ScriptVersion)
+    $body = $body.Replace('{{LOGIN}}', (ConvertTo-HtmlText $loginV))
+    $body = $body.Replace('{{PASSWORD}}', (ConvertTo-HtmlText $passV))
+    $body = $body.Replace('{{API_ASSIST_KEY}}', (ConvertTo-HtmlText $keyV))
+    $body = $body.Replace('{{USE_DEMO}}', $demo)
+    $msgHtml = ''
+    if (-not [string]::IsNullOrEmpty($Message)) {
+        $msgClass = 's-ok'
+        if ($Message -match '^ERR:') { $msgClass = 's-err'; $Message = $Message.Substring(5) }
+        $msgHtml = '<div class="' + $msgClass + '">' + (ConvertTo-HtmlText $Message) + '</div>'
+    }
+    $body = $body.Replace('{{MESSAGE}}', $msgHtml)
     return Get-PageShell -Title 'Сведения о продукте' -BodyHtml $body
 }
 
@@ -1102,6 +1156,27 @@ function Get-ResultPage {
                                '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ip.Ending) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ip.Type) + '</td></tr>'
+                }
+                $acBody += '</table></div></div>'
+            }
+        }
+        # Автопроверка арбитража: таблица дел под кнопкой «Подробно» + сводка
+        if ($r.Source -eq 'arbitration' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
+            $arbTable = $r.Extra['Table']
+            $arbRows = @($arbTable.Items)
+            $arbSummary = ''
+            if ($r.Extra.ContainsKey('Summary')) { $arbSummary = [string]$r.Extra['Summary'] }
+            if ($arbRows.Count -gt 0) {
+                $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
+                $acBody += '<div class="fssp-pop">'
+                if (-not [string]::IsNullOrEmpty($arbSummary)) { $acBody += '<div style="font-size:12px;margin-bottom:6px">' + (ConvertTo-HtmlText $arbSummary) + '</div>' }
+                $acBody += '<table style="font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th></tr>'
+                foreach ($ar in $arbRows) {
+                    $acBody += '<tr><td>' + (ConvertTo-HtmlText $ar.Number) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ar.Court) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ar.Type) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ar.Role) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $ar.Start) + '</td></tr>'
                 }
                 $acBody += '</table></div></div>'
             }
@@ -1861,6 +1936,46 @@ while ($true) {
         # --- сведения о продукте
         elseif ($method -eq 'GET' -and $routePath -eq '/about') {
             Send-Html -Stream $stream -Html (Get-AboutPage)
+        }
+        # --- сохранить настройки ЕФРСБ (ключ api-assist, логин/пароль, демо)
+        elseif ($method -eq 'POST' -and $routePath -eq '/save-fedresurs-config') {
+            $form = Read-FormBody ([string]$req.Body)
+            $keyV = ([string]$form['api_assist_key']).Trim()
+            $loginV = ([string]$form['login']).Trim()
+            $passV = [string]$form['password']
+            $demoV = $false
+            if ($form.ContainsKey('use_demo') -and [string]$form['use_demo'] -ne '') { $demoV = $true }
+
+            $cfg = $null
+            if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) { $cfg = Read-FedresursConfig -Root $root }
+
+            # Пустое поле не стирает уже сохранённое значение (упрощение для пользователя)
+            if ([string]::IsNullOrEmpty($keyV) -and [string]::IsNullOrEmpty($loginV) -and [string]::IsNullOrEmpty($passV)) {
+                # Всё пусто и конфига нет - просто показать страницу
+                Send-Html -Stream $stream -Html (Get-AboutPage -Message 'Настройки пусты — сохранено как было')
+            } else {
+                $saveOk = $false
+                $errMsg = ''
+                if (Get-Command Save-FedresursConfig -ErrorAction SilentlyContinue) {
+                    try {
+                        # Если поля пусты - подставляем уже сохранённые, чтобы не стереть
+                        if ([string]::IsNullOrEmpty($keyV)) { $keyV = $(if($cfg -ne $null){[string]$cfg.ApiAssistKey}else{''}) }
+                        if ([string]::IsNullOrEmpty($loginV)) { $loginV = $(if($cfg -ne $null){[string]$cfg.Login}else{''}) }
+                        if ([string]::IsNullOrEmpty($passV)) { $passV = $(if($cfg -ne $null){[string]$cfg.Password}else{''}) }
+                        [void](Save-FedresursConfig -Root $root -Login $loginV -Password $passV -UseDemo $demoV -ApiAssistKey $keyV)
+                        $saveOk = $true
+                    } catch { $errMsg = $_.Exception.Message }
+                } else {
+                    $errMsg = 'Модуль конфигурации ЕФРСБ не подключён'
+                }
+                if ($saveOk) {
+                    $msgText = 'Настройки сохранены.'
+                    if (-not [string]::IsNullOrEmpty($keyV)) { $msgText += ' Ключ api-assist задан — банкротство пойдёт через шлюз.' }
+                    Send-Html -Stream $stream -Html (Get-AboutPage -Message $msgText)
+                } else {
+                    Send-Html -Stream $stream -Html (Get-AboutPage -Message ('ERR:' + $errMsg))
+                }
+            }
         }
         # --- история поиска
         elseif ($method -eq 'GET' -and $routePath -eq '/history') {

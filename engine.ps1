@@ -16,6 +16,10 @@ $script:CriticalSources = @('rosfinmonitoring', 'foreign_agent', 'fssp_wanted')
 $script:Weights = @{
     'fssp_debts'    = 3
     'bankruptcy'    = 3
+    # Автопроверка арбитража: значимые дела (ответчик по банкротству/банкам/коллекторам)
+    # помечаются Critical -> сразу ВЫСОКИЙ. Иные найденные дела дают баллы -> СРЕДНИЙ.
+    # Вес 2: вместе с любой другой находкой даёт порог 4 (ВЫСОКИЙ), сам по себе - СРЕДНИЙ.
+    'arbitration'   = 2
 }
 
 $script:HighThreshold = 4
@@ -253,6 +257,37 @@ function Invoke-AllSources {
             -Reason 'Нужен ИНН: реестр обеспечительных мер не ищет по ФИО'))
     }
 
+    # --- Арбитражные дела. Автопроверка через api-assist (arbitr_api), только если
+    #     задан ключ. Найденные дела добавляются в авто-проверки и влияют на риск
+    #     (ВЫСОКИЙ за ответчика по банкротству/искам банков и коллекторов, иначе
+    #     СРЕДНИЙ). Без ключа арбитраж остаётся ручным блоком (ниже, в $manual).
+    if (Get-Command Test-ArbitrApiAssist -ErrorAction SilentlyContinue) {
+        $arbKey = ''
+        if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) {
+            $arbCfg = Read-FedresursConfig -Root $script:CacheRoot
+            if ($arbCfg -ne $null -and -not [string]::IsNullOrWhiteSpace($arbCfg.ApiAssistKey)) { $arbKey = $arbCfg.ApiAssistKey }
+        }
+        if (-not [string]::IsNullOrEmpty($arbKey)) {
+            $arb = $null
+            try { $arb = Test-ArbitrApiAssist -Person $Person -Key $arbKey -Root $script:CacheRoot } catch { $arb = $null }
+            if ($arb -ne $null -and $arb.Ok) {
+                if ($arb.Found) {
+                    $arbCritical = ($arb.Level -eq 'high')
+                    $arbFioQuery = $full
+                    $arbInn = ''; if ($Person.ContainsKey('inn')) { $arbInn = ([string]$Person['inn']).Trim() }
+                    $r = New-SourceResult -Source 'arbitration' -Status 'found' -Critical $arbCritical `
+                        -Detail $arb.Detail -Link $arb.Link -Query $(if($arbInn){$arbInn}else{$arbFioQuery}) `
+                        -Extra @{ Mode = 'api_assist'; Summary = $arb.Summary; Table = $arb.Table }
+                    [void]$auto.Add($r)
+                } else {
+                    [void]$auto.Add((New-SourceResult -Source 'arbitration' -Status 'not_found' `
+                        -Detail $arb.Detail -Link $arb.Link -Query $(if($inn){$inn}else{$full})))
+                }
+            }
+            # Уровень риска уже учтён через Critical для arbitration (см. Get-RiskScore)
+        }
+    }
+
     # --- ФССП: долги и розыск. Нужны ФИО и дата рождения.
     #
     # Идут ПОСЛЕДНИМИ намеренно. ФССП почти всегда требует капчу - то есть
@@ -279,13 +314,36 @@ function Invoke-AllSources {
         if ($fromCacheDebts -ne $null) {
             [void]$auto.Add($fromCacheDebts)
         } else {
-            try {
-                $r = Test-FsspDebts -Person $Person
-                [void]$auto.Add($r)
-                Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $r
-            } catch {
-                [void]$auto.Add((New-ManualResult -Key 'fssp_debts' -Person $Person `
-                    -Reason ('Ошибка проверки ФССП: ' + $_.Exception.Message)))
+            # Авто-путь через api-assist: если задан ключ, пробуем ФССП без капчи
+            # по ФИО+дате. Если шлюз дал однозначный результат - берём его
+            # (found/not_found). Если шлюз вернул manual (нет ключа/данных/сбой) -
+            # идём на обычный путь с капчей.
+            $fsspGwDone = $false
+            if (Get-Command Test-FsspApiAssist -ErrorAction SilentlyContinue) {
+                $fsspKey = ''
+                if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) {
+                    $fsspCfg = Read-FedresursConfig -Root $script:CacheRoot
+                    if ($fsspCfg -ne $null -and -not [string]::IsNullOrWhiteSpace($fsspCfg.ApiAssistKey)) { $fsspKey = $fsspCfg.ApiAssistKey }
+                }
+                if (-not [string]::IsNullOrEmpty($fsspKey)) {
+                    $gwRes = $null
+                    try { $gwRes = Test-FsspApiAssist -Person $Person -Key $fsspKey -Root $script:CacheRoot } catch { $gwRes = $null }
+                    if ($gwRes -ne $null -and ($gwRes.Status -eq 'found' -or $gwRes.Status -eq 'not_found')) {
+                        [void]$auto.Add($gwRes)
+                        Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $gwRes
+                        $fsspGwDone = $true
+                    }
+                }
+            }
+            if (-not $fsspGwDone) {
+                try {
+                    $r = Test-FsspDebts -Person $Person
+                    [void]$auto.Add($r)
+                    Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $r
+                } catch {
+                    [void]$auto.Add((New-ManualResult -Key 'fssp_debts' -Person $Person `
+                        -Reason ('Ошибка проверки ФССП: ' + $_.Exception.Message)))
+                }
             }
         }
 

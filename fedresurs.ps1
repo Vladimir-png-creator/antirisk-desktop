@@ -49,7 +49,9 @@ function Get-FedresursConfigPath {
 }
 
 function Read-FedresursConfig {
-    <# Читает настройки подключения к ЕФРСБ. Файла нет - возвращает $null. #>
+    <# Читает настройки подключения к ЕФРСБ. Файла нет - возвращает $null.
+       Поле api_assist_key опционально: задано - включён API-шлюз api-assist
+       для банкротства без капчи. Логин/пароль для шлюза не требуются. #>
     param([string]$Root)
 
     $path = Get-FedresursConfigPath -Root $Root
@@ -64,16 +66,22 @@ function Read-FedresursConfig {
         $login = ''
         $password = ''
         $useDemo = $false
+        $apiAssistKey = ''
         if ($cfg.PSObject.Properties.Name -contains 'login') { $login = [string]$cfg.login }
         if ($cfg.PSObject.Properties.Name -contains 'password') { $password = [string]$cfg.password }
         if ($cfg.PSObject.Properties.Name -contains 'use_demo') { $useDemo = [bool]$cfg.use_demo }
+        if ($cfg.PSObject.Properties.Name -contains 'api_assist_key') { $apiAssistKey = ([string]$cfg.api_assist_key).Trim() }
 
-        if ([string]::IsNullOrEmpty($login) -or [string]::IsNullOrEmpty($password)) { return $null }
+        # Для обычного пути ЕФРСБ нужен логин+пароль; только для шлюза достаточно ключа.
+        if ([string]::IsNullOrEmpty($login) -and [string]::IsNullOrEmpty($password) -and [string]::IsNullOrEmpty($apiAssistKey)) {
+            return $null
+        }
 
         return [pscustomobject]@{
-            Login    = $login
-            Password = $password
-            UseDemo  = $useDemo
+            Login        = $login
+            Password     = $password
+            UseDemo      = $useDemo
+            ApiAssistKey = $apiAssistKey
         }
     } catch {
         return $null
@@ -81,19 +89,21 @@ function Read-FedresursConfig {
 }
 
 function Save-FedresursConfig {
-    <# Сохраняет настройки подключения. Права - только владельцу. #>
-    param([string]$Root, [string]$Login, [string]$Password, [bool]$UseDemo = $false, [switch]$AllowDemo)
+    <# Сохраняет настройки подключения. Права - только владельцу.
+       ApiAssistKey опционален. #>
+    param([string]$Root, [string]$Login, [string]$Password, [bool]$UseDemo = $false, [string]$ApiAssistKey = '', [switch]$AllowDemo)
 
-    if ([string]::IsNullOrEmpty($Login) -or [string]::IsNullOrEmpty($Password)) {
-        throw 'Нужны и логин, и пароль'
+    if ([string]::IsNullOrEmpty($Login) -and [string]::IsNullOrEmpty($Password) -and [string]::IsNullOrEmpty($ApiAssistKey)) {
+        throw 'Нужны логин и пароль ИЛИ ключ api-assist'
     }
 
     $path = Get-FedresursConfigPath -Root $Root
     try {
         $payload = [pscustomobject]@{
-            login    = $Login
-            password = $Password
-            use_demo = $UseDemo
+            login         = $Login
+            password      = $Password
+            use_demo      = $UseDemo
+            api_assist_key = $ApiAssistKey
         }
         $json = ConvertTo-Json -InputObject $payload -Depth 4
         [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -505,5 +515,154 @@ function Test-FedresursConfirm {
     } else {
         $out.Found = $false
     }
+    return $out
+}
+
+function Test-FedresursApiAssist {
+    <# Проверка банкротства через платный API-шлюз api-assist (service.api-assist.com).
+       Шлюз сам обходит Qrator-капчу на bankrot.fedresurs.ru и отдаёт чистый JSON.
+
+       Используется, когда в fedresurs_config.json задан ключ (api_assist_key).
+       Ищет должника по ИНН (fizCode) или по ФИО. Возвращает объект результата:
+
+       { Ok, Found, Total, Items, Detail, Link, Error, Mode }
+       - Ok=true,  найден  -> Found=true,  Detail с ФИО/данными
+       - Ok=true,  не найден -> Found=false, Detail «не найдено»
+       - Ok=false           -> Error (нет ключа / лимит / ошибка шлюза)
+
+       Функция тихая: исключений наружу не бросает, сетевые сбои и лимиты
+       глотает и возвращает Ok=false, чтобы Test-Bankruptcy мог пойти по
+       текущему (официальному) пути. #>
+    param($Person, [string]$Key = '', [string]$Root = '')
+
+    $out = [pscustomobject]@{ Ok = $false; Found = $false; Total = 0; Items = @(); Detail = ''; Link = ''; Error = ''; Mode = 'api_assist' }
+
+    if ([string]::IsNullOrWhiteSpace($Key)) {
+        $out.Error = 'нет ключа api-assist'
+        return $out
+    }
+
+    # Парсим ФИО и ИНН из объекта человека
+    $inn = ''
+    $last = ''; $first = ''; $middle = ''
+    if ($Person -ne $null) {
+        if ($Person.ContainsKey('inn')) { $inn = ([string]$Person['inn']).Trim() -replace '[^\d]', '' }
+        if ($Person.ContainsKey('last_name')) { $last = ([string]$Person['last_name']).Trim() }
+        if ($Person.ContainsKey('first_name')) { $first = ([string]$Person['first_name']).Trim() }
+        if ($Person.ContainsKey('middle_name')) { $middle = ([string]$Person['middle_name']).Trim() }
+    }
+
+    if ([string]::IsNullOrEmpty($inn) -and [string]::IsNullOrEmpty($last) -and [string]::IsNullOrEmpty($first)) {
+        $out.Error = 'нет ИНН или ФИО для поиска по api-assist'
+        return $out
+    }
+
+    Wait-Polite
+
+    # Строим URL. По ИНН ищем через fizCode, иначе по ФИО.
+    $base = 'https://service.api-assist.com/parser/fedresurs_api/search_fiz'
+    $parts = New-Object System.Collections.ArrayList
+    [void]$parts.Add('key=' + [System.Uri]::EscapeDataString($Key))
+    if (-not [string]::IsNullOrEmpty($inn)) {
+        [void]$parts.Add('fizCode=' + $inn)
+    } else {
+        if (-not [string]::IsNullOrEmpty($last)) { [void]$parts.Add('lastName=' + [System.Uri]::EscapeDataString($last)) }
+        if (-not [string]::IsNullOrEmpty($first)) { [void]$parts.Add('firstName=' + [System.Uri]::EscapeDataString($first)) }
+        if (-not [string]::IsNullOrEmpty($middle)) { [void]$parts.Add('patronymic=' + [System.Uri]::EscapeDataString($middle)) }
+    }
+    $url = $base + '?' + ($parts -join '&')
+
+    $link = 'https://bankrot.fedresurs.ru/'
+    $out.Link = $link
+
+    # Вызов шлюза. Любой сбой -> Ok=false.
+    $resp = $null
+    try {
+        $resp = Invoke-HttpGet -Url $url -TimeoutSec 30 -Headers @{ 'Accept' = 'application/json' }
+    } catch {
+        $out.Error = 'Ошибка обращения к api-assist: ' + $_.Exception.Message
+        return $out
+    }
+
+    if ($resp -eq $null -or -not $resp.Ok) {
+        $out.Error = 'api-assist не ответил на запрос'
+        return $out
+    }
+
+    # Разбор JSON. Явные ошибки шлюза (лимиты, неверный ключ) -> Ok=false.
+    try {
+        $data = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop
+    } catch {
+        $out.Error = 'Ответ api-assist не разобран'
+        return $out
+    }
+
+    # success=0 или поле error -> не удалось (не расходует наш результат)
+    if ($data.PSObject.Properties.Name -contains 'success' -and [int]$data.success -ne 1) {
+        $out.Error = 'api-assist: запрос не выполнен'
+        if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty($data.error)) {
+            $out.Error = 'api-assist: ' + [string]$data.error
+        }
+        return $out
+    }
+    if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty([string]$data.error)) {
+        $out.Error = 'api-assist: ' + [string]$data.error
+        return $out
+    }
+
+    $total = 0
+    if ($data.PSObject.Properties.Name -contains 'total_count') {
+        $p = 0
+        if ([int]::TryParse([string]$data.total_count, [ref]$p)) { $total = $p }
+    }
+
+    $items = @()
+    if ($data.PSObject.Properties.Name -contains 'records' -and $data.records -ne $null) {
+        $items = @($data.records)
+    }
+
+    $out.Total = $total
+    $out.Items = $items
+
+    # Матчинг: точное совпадение по ИНН или по ФИО (чтобы не поймать однофамильцев).
+    $match = $null
+    if ($items.Count -gt 0) {
+        if (-not [string]::IsNullOrEmpty($inn)) {
+            # Искали по ИНН: совпадение ИНН-поля = точное попадание
+            foreach ($it in $items) {
+                $itInn = ''
+                if ($it.PSObject.Properties.Name -contains 'inn') { $itInn = ([string]$it.inn -replace '[^\d]', '') }
+                if (-not [string]::IsNullOrEmpty($itInn) -and $itInn -eq $inn) { $match = $it; break }
+            }
+        } else {
+            # Искали по ФИО: сверяем нормализованное ФИО из поля debtor
+            $needle = Get-NormalizedText ($last + ' ' + $first + ' ' + $middle)
+            foreach ($it in $items) {
+                $debtor = ''
+                if ($it.PSObject.Properties.Name -contains 'debtor') { $debtor = [string]$it.debtor }
+                if ([string]::IsNullOrEmpty($debtor)) { continue }
+                $hay = Get-NormalizedText $debtor
+                if ($hay.Contains($needle) -or $needle.Contains($hay)) { $match = $it; break }
+            }
+        }
+    }
+
+    $out.Ok = $true
+
+    if ($match -ne $null) {
+        $name = [string]$match.debtor
+        $detail = 'Сведения о банкротстве в ЕФРСБ найдены: ' + $name + ' (api-assist)'
+        if ($total -gt 1) { $detail += '. Всего записей по запросу: ' + $total }
+        $out.Found = $true
+        $out.Detail = $detail
+        return $out
+    }
+
+    # Записи есть, но точного совпадения нет - однофамильцы, либо просто не найден.
+    $detail = 'В ЕФРСБ записей о банкротстве не найдено'
+    if ($total -gt 0) {
+        $detail = 'В ЕФРСБ найдено записей по запросу: ' + $total + ', но точного совпадения нет - это однофамильцы'
+    }
+    $out.Detail = $detail
     return $out
 }

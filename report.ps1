@@ -346,6 +346,30 @@ function New-HtmlReport {
                     [void]$sb.AppendLine('        </table>')
                 }
             }
+            # Автопроверка арбитража: таблица дел
+            if ($r.Source -eq 'arbitration' -and $r.Extra -ne $null -and $r.Extra.ContainsKey('Table') -and $r.Extra['Table'] -ne $null) {
+                $arbTable = $r.Extra['Table']
+                $arbRows = @($arbTable.Items)
+                $arbSummary = ''
+                if ($r.Extra.ContainsKey('Summary')) { $arbSummary = [string]$r.Extra['Summary'] }
+                if ($arbRows.Count -gt 0) {
+                    [void]$sb.AppendLine('        <div style="margin-top:12px;font-weight:700;font-size:13px;color:#1B3A5C">Арбитражные дела:</div>')
+                    if (-not [string]::IsNullOrEmpty($arbSummary)) {
+                        [void]$sb.AppendLine('        <div style="margin-top:4px;font-size:12px;color:#5A6E85">' + (ConvertTo-HtmlSafe $arbSummary) + '</div>')
+                    }
+                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th></tr>')
+                    foreach ($ar in $arbRows) {
+                        [void]$sb.AppendLine('            <tr>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Number) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Court) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Type) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Role) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Start) + '</td>')
+                        [void]$sb.AppendLine('            </tr>')
+                    }
+                    [void]$sb.AppendLine('        </table>')
+                }
+            }
             [void]$sb.AppendLine('      </td>')
             [void]$sb.AppendLine('    </tr>')
         }
