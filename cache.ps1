@@ -184,11 +184,26 @@ function Get-FsspFromCache {
 
     $ageHours = [Math]::Round(((Get-Date) - $savedAt).TotalHours, 1)
 
+    # Восстанавливаем таблицу производств (если она была сохранена) — чтобы
+    # у результата из кэша кнопка «Подробно» и развёрнутый список работали.
+    $extra = @{ FromCache = $true; CachedAt = $savedAt.ToString('yyyy-MM-ddTHH:mm:ss'); AgeHours = $ageHours }
+    if ($stored.PSObject.Properties.Name -contains 'table' -and $stored.table -ne $null) {
+        $tc = $stored.table
+        $items = @()
+        if ($tc.PSObject.Properties.Name -contains 'Items') { $items = @($tc.Items) }
+        $extra['Table'] = [pscustomobject]@{
+            Total = $(if ($tc.PSObject.Properties.Name -contains 'Total') { $tc.Total } else { @($items).Count })
+            Sum   = $(if ($tc.PSObject.Properties.Name -contains 'Sum') { $tc.Sum } else { 0.0 })
+            Items = $items
+            Parsed = $true
+        }
+    }
+
     return (New-SourceResult -Source $Source -Status $status `
         -Detail ($detail + ' (из кэша, сохранено ' + $savedAt.ToString('dd.MM HH:mm') + ')') `
         -Critical ([bool]($status -eq 'found' -and $Source -eq 'fssp_wanted')) `
         -Link 'https://fssp.gov.ru/iss/ip' `
-        -Extra @{ FromCache = $true; CachedAt = $savedAt.ToString('yyyy-MM-ddTHH:mm:ss'); AgeHours = $ageHours })
+        -Extra $extra)
 }
 
 function Set-FsspToCache {
@@ -221,7 +236,34 @@ function Set-FsspToCache {
         detail = $Result.Detail
     }
 
+    # Сохраняем таблицу производств (если есть) — чтобы при чтении из кэша
+    # кнопка «Подробно» и развёрнутый список работали так же, как при живой проверке.
+    $tableCopy = $null
+    if ($Result.Extra -ne $null -and $Result.Extra.ContainsKey('Table') -and $Result.Extra['Table'] -ne $null) {
+        $t = $Result.Extra['Table']
+        $rows = @()
+        if ($t.PSObject.Properties.Name -contains 'Items') { $rows = @($t.Items) }
+        $rowList = New-Object System.Collections.ArrayList
+        foreach ($ip in $rows) {
+            $num = ''; $sum = 0.0; $ending = ''; $type = ''
+            if ($ip.PSObject.Properties.Name -contains 'Number') { $num = [string]$ip.Number }
+            if ($ip.PSObject.Properties.Name -contains 'Sum') { try { $sum = [double]$ip.Sum } catch { $sum = 0.0 } }
+            if ($ip.PSObject.Properties.Name -contains 'Ending') { $ending = [string]$ip.Ending }
+            if ($ip.PSObject.Properties.Name -contains 'Type') { $type = [string]$ip.Type }
+            [void]$rowList.Add([pscustomobject]@{ Number = $num; Sum = $sum; Ending = $ending; Type = $type })
+        }
+        $tableCopy = [pscustomobject]@{
+            Total  = $(if ($t.PSObject.Properties.Name -contains 'Total') { $t.Total } else { @($rows).Count })
+            Sum    = $(if ($t.PSObject.Properties.Name -contains 'Sum') { $t.Sum } else { 0.0 })
+            Items  = @($rowList)
+            Parsed = $true
+        }
+    }
+
     $entry.sources | Add-Member -NotePropertyName $Result.Source -NotePropertyValue $stored -Force
+    if ($tableCopy -ne $null) {
+        $entry.sources.$($Result.Source) | Add-Member -NotePropertyName 'table' -NotePropertyValue $tableCopy -Force
+    }
     $entry.saved_at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
     $Cache[$Key] = $entry
 }

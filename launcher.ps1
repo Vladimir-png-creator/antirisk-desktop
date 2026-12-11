@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.8'
+$ScriptVersion = '3.5.9'
 
 # ---------------------------------------------------------------- модули
 
