@@ -1042,3 +1042,97 @@ function Test-FsspApiAssist {
         -Detail $detail -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $dob) `
         -Extra @{ Count = @($matched).Count; Sum = $sumTotal; Table = $table; Mode = 'api_assist'; Source = 'api_assist' }
 }
+
+function Test-FsspWantedApiAssist {
+    <# Автоматическая проверка розыска должника ФССП через API-шлюз api-assist
+       (fssp_search_api). Отдельный метод реестра розыска: ищет по ФИО.
+
+       Используется, когда задан ключ api-assist. Без ключа розыск остаётся
+       на обычном пути (капча/ручная проверка). Возвращает New-SourceResult
+       для 'fssp_wanted':
+       - found: найден в розыске (критичный источник)
+       - not_found: в розыске не найден
+       - manual/error: шлюз не сработал/нет данных. #>
+    param($Person, [string]$Key = '', [string]$Root = '')
+
+    $last = ''; $first = ''; $middle = ''
+    if ($Person -ne $null) {
+        if ($Person.ContainsKey('last_name')) { $last = ([string]$Person['last_name']).Trim() }
+        if ($Person.ContainsKey('first_name')) { $first = ([string]$Person['first_name']).Trim() }
+        if ($Person.ContainsKey('middle_name')) { $middle = ([string]$Person['middle_name']).Trim() }
+    }
+
+    if ([string]::IsNullOrEmpty($last) -or [string]::IsNullOrEmpty($first)) {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail 'Для авто-проверки розыска ФССП нужны ФИО' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+    if ([string]::IsNullOrWhiteSpace($Key)) {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail 'Не задан ключ api-assist для авто-проверки розыска' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    Wait-Polite
+
+    $url = 'https://service.api-assist.com/parser/fssp_search_api/?key=' + [System.Uri]::EscapeDataString($Key) +
+           '&lastName=' + [System.Uri]::EscapeDataString($last) +
+           '&firstName=' + [System.Uri]::EscapeDataString($first)
+    if (-not [string]::IsNullOrEmpty($middle)) { $url += '&patronymic=' + [System.Uri]::EscapeDataString($middle) }
+
+    $resp = $null
+    try { $resp = Invoke-HttpGet -Url $url -TimeoutSec 30 -Headers @{ 'Accept' = 'application/json' } }
+    catch {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail 'Ошибка обращения к api-assist (розыск): ' + $_.Exception.Message -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+    if ($resp -eq $null -or -not $resp.Ok) {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail 'api-assist (розыск) не ответил' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    try { $data = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop } catch {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail 'Ответ api-assist (розыск) не разобран' -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    if ($data.PSObject.Properties.Name -contains 'success' -and [int]$data.success -ne 1) {
+        $err = 'api-assist (розыск): запрос не выполнен'
+        if ($data.PSObject.Properties.Name -contains 'error') { $err += ': ' + [string]$data.error }
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' -Detail $err -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+    if ($data.PSObject.Properties.Name -contains 'error' -and -not [string]::IsNullOrEmpty([string]$data.error)) {
+        return New-SourceResult -Source 'fssp_wanted' -Status 'manual' `
+            -Detail ('api-assist (розыск): ' + [string]$data.error) -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    $records = @()
+    if ($data.PSObject.Properties.Name -contains 'result' -and $data.result -ne $null) { $records = @($data.result) }
+
+    # Фильтр по точному ФИО (отсекаем однофамильцев)
+    $needle = Get-NormalizedText ($last + ' ' + $first + ' ' + $middle)
+    $matched = @()
+    foreach ($rc in $records) {
+        $dName = ''
+        if ($rc.PSObject.Properties.Name -contains 'debtor_name') { $dName = [string]$rc.debtor_name }
+        if ([string]::IsNullOrEmpty($dName)) { continue }
+        $dh = Get-NormalizedText $dName
+        if ($dh.Contains($needle) -or $needle.Contains($dh)) { $matched += $rc }
+    }
+
+    $total = @($matched).Count
+    $totalAll = 0
+    if ($data.PSObject.Properties.Name -contains 'total_rows_count') { [int]::TryParse([string]$data.total_rows_count, [ref]$totalAll) | Out-Null }
+
+    if ($total -eq 0) {
+        $detail = 'В розыске ФССП должник не найден'
+        if ($totalAll -gt 0) { $detail = 'В розыске ФССП найдено записей по запросу: ' + $totalAll + ', но точного совпадения нет - это однофамильцы' }
+        return New-SourceResult -Source 'fssp_wanted' -Status 'not_found' `
+            -Detail $detail -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first)
+    }
+
+    $names = @($matched | ForEach-Object { if ($_.PSObject.Properties.Name -contains 'search_title') { [string]$_.search_title } })
+    $detail = 'Должник найден в розыске ФССП (api-assist). Найдено записей: ' + $total + '. ' + ($names -join '; ')
+
+    return New-SourceResult -Source 'fssp_wanted' -Status 'found' -Critical $true `
+        -Detail $detail -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first) `
+        -Extra @{ Mode = 'api_assist'; Count = $total }
+}

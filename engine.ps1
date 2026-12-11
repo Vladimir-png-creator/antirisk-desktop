@@ -357,13 +357,34 @@ function Invoke-AllSources {
         if ($fromCacheWanted -ne $null) {
             [void]$auto.Add($fromCacheWanted)
         } else {
-            try {
-                $r = Test-FsspWanted -Person $Person
-                [void]$auto.Add($r)
-                Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $r
-            } catch {
-                [void]$auto.Add((New-ManualResult -Key 'fssp_wanted' -Person $Person `
-                    -Reason ('Ошибка проверки ФССП: ' + $_.Exception.Message)))
+            # Авто-путь через api-assist: розыск по ФИО (метод fssp_search_api).
+            # Если шлюз дал результат - берём его. Иначе идём на обычный путь.
+            $wantedGwDone = $false
+            if (Get-Command Test-FsspWantedApiAssist -ErrorAction SilentlyContinue) {
+                $wantedKey = ''
+                if (Get-Command Read-FedresursConfig -ErrorAction SilentlyContinue) {
+                    $wtdCfg = Read-FedresursConfig -Root $script:CacheRoot
+                    if ($wtdCfg -ne $null -and -not [string]::IsNullOrWhiteSpace($wtdCfg.ApiAssistKey)) { $wantedKey = $wtdCfg.ApiAssistKey }
+                }
+                if (-not [string]::IsNullOrEmpty($wantedKey)) {
+                    $gwWant = $null
+                    try { $gwWant = Test-FsspWantedApiAssist -Person $Person -Key $wantedKey -Root $script:CacheRoot } catch { $gwWant = $null }
+                    if ($gwWant -ne $null -and ($gwWant.Status -eq 'found' -or $gwWant.Status -eq 'not_found')) {
+                        [void]$auto.Add($gwWant)
+                        Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $gwWant
+                        $wantedGwDone = $true
+                    }
+                }
+            }
+            if (-not $wantedGwDone) {
+                try {
+                    $r = Test-FsspWanted -Person $Person
+                    [void]$auto.Add($r)
+                    Set-FsspToCache -Cache $fsspCache -Key $cacheKey -Result $r
+                } catch {
+                    [void]$auto.Add((New-ManualResult -Key 'fssp_wanted' -Person $Person `
+                        -Reason ('Ошибка проверки ФССП: ' + $_.Exception.Message)))
+                }
             }
         }
 

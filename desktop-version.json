@@ -1,5 +1,5 @@
 ﻿{
-  "desktopVersion": "3.5.7",
+  "desktopVersion": "3.5.8",
   "files": [
     "launcher.ps1",
     "check.ps1",
@@ -16,5 +16,5 @@
     "pdf.ps1",
     "favicon.png"
   ],
-  "baseUrl": "https://raw.githubusercontent.com/Vladimir-png-creator/antirisk-desktop/v3.5.7/"
+  "baseUrl": "https://raw.githubusercontent.com/Vladimir-png-creator/antirisk-desktop/v3.5.8/"
 }
