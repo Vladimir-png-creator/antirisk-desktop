@@ -22,6 +22,11 @@
 $script:CacheFile = 'fssp_cache.json'
 $script:CacheTtlHours = 24
 $script:CacheEnabled = $true
+# Версия схемы/логики ФССП в кэше. Поднимается при изменении разбора ФССП
+# (например, как при смене колонки на «предмет исполнения»). При изменении
+# версии весь старый кэш становится недействительным - проверки ФССП проходят
+# заново, и старые (неверно разобранные) записи не показываются.
+$script:CacheSchemaVersion = 2
 
 function Get-CachePath {
     <# Путь к файлу кэша: рядом с программой. #>
@@ -69,6 +74,17 @@ function Read-FsspCache {
         if ($data -eq $null) { return $cache }
 
         # Формат: { "записи": { "ключ": { ... } }, "версия": 1 }
+        # Схема версии: если файл был сохранён другой версией логики ФССП,
+        # весь кэш считаем устаревшим и начинаем заново (старые записи могли
+        # быть разобраны иначе, им нельзя доверять).
+        if ($data.PSObject.Properties.Name -contains 'version') {
+            $fileVersion = 0
+            [int]::TryParse([string]$data.version, [ref]$fileVersion) | Out-Null
+            if ($fileVersion -ne $script:CacheSchemaVersion) { return $cache }
+        } else {
+            return $cache
+        }
+
         $entries = $null
         if ($data.PSObject.Properties.Name -contains 'records') { $entries = $data.records }
         elseif ($data.PSObject.Properties.Name -contains 'записи') { $entries = $data.записи }
@@ -115,7 +131,7 @@ function Save-FsspCache {
 
     try {
         $payload = [pscustomobject]@{
-            version   = 1
+            version   = $script:CacheSchemaVersion
             ttl_hours = $script:CacheTtlHours
             records   = $clean
         }
