@@ -334,7 +334,7 @@ function New-HtmlReport {
                 $rows = @($fsspTable.Items)
                 if ($rows.Count -gt 0) {
                     [void]$sb.AppendLine('        <div style="margin-top:12px;font-weight:700;font-size:13px;color:#1B3A5C">Исполнительные производства:</div>')
-                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>')
+                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr>')
                     foreach ($ip in $rows) {
                         [void]$sb.AppendLine('            <tr>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ip.Number) + '</td>')

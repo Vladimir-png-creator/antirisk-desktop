@@ -1007,15 +1007,28 @@ function Test-FsspApiAssist {
     foreach ($p in $matched) {
         $num = ''; if ($p.PSObject.Properties.Name -contains 'process_title') { $num = [string]$p.process_title }
         $ending = ''; if ($p.PSObject.Properties.Name -contains 'stop_reason') { $ending = [string]$p.stop_reason }
-        $type = ''; if ($p.PSObject.Properties.Name -contains 'document_type') { $type = [string]$p.document_type }
+        $type = ''
         $sum = 0.0
         if ($p.PSObject.Properties.Name -contains 'subjects') {
             foreach ($s in @($p.subjects)) {
-                if ($s -ne $null -and $s.PSObject.Properties.Name -contains 'title' -and ([string]$s.title) -match 'Сумма долга' -and $s.PSObject.Properties.Name -contains 'sum') {
+                if ($s -eq $null -or -not $s.PSObject.Properties.Name -contains 'title') { continue }
+                $st = ([string]$s.title).Trim()
+                # Сумма долга - отдельная подпись, кладём в сумму.
+                if ($st -match 'Сумма долга' -and $s.PSObject.Properties.Name -contains 'sum') {
                     try {
                         $sumStr = (([string]$s.sum) -replace '[^\d\.]','').Trim('.')
                         if (-not [string]::IsNullOrEmpty($sumStr)) { $sum = [double]::Parse($sumStr, [Globalization.CultureInfo]::InvariantCulture) }
                     } catch { $sum = 0.0 }
+                }
+                # Предмет исполнения - первая не-служебная подпись (не «Сумма долга»,
+                # «Остаток долга…», «Исполнительский сбор/пошлина»). document_type при
+                # этом - это реквизиты документа (судебный приказ и т.п.), не предмет.
+                if ([string]::IsNullOrEmpty($type) -and
+                    $st -notmatch 'Сумма долга' -and
+                    $st -notmatch 'Остаток долга' -and
+                    $st -notmatch 'Исполнительск\S+ сбор' -and
+                    $st -notmatch 'Исполнительская пошлина') {
+                    $type = $st
                 }
             }
         }
@@ -1038,7 +1051,12 @@ function Test-FsspApiAssist {
 
     $detail = 'В ФССП найдено исполнительных производств: ' + @($matched).Count + ', общая сумма: ' + (Format-FsspMoney $table.Sum) + ' (api-assist)'
 
-    return New-SourceResult -Source 'fssp_debts' -Status 'found' `
+    # Критичность: долги по ФССП критичны, если среди производств есть критичные
+    # типы взыскания (кредитные платежи, арест, имущественные взыскания) - то же,
+    # что делает обычный путь (Test-FsspDebtsCritical). Тогда риск сразу ВЫСОКИЙ.
+    $isCritical = Test-FsspDebtsCritical -Table $table
+
+    return New-SourceResult -Source 'fssp_debts' -Status 'found' -Critical $isCritical `
         -Detail $detail -Link 'https://fssp.gov.ru/iss/ip' -Query ($last + ' ' + $first + ' ' + $dob) `
         -Extra @{ Count = @($matched).Count; Sum = $sumTotal; Table = $table; Mode = 'api_assist'; Source = 'api_assist' }
 }

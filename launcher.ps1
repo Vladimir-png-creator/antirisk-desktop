@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.5.9'
+$ScriptVersion = '3.6.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -1150,7 +1150,7 @@ function Get-ResultPage {
             $rows = @($fsspTable.Items)
             if ($rows.Count -gt 0) {
                 $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
-                $acBody += '<div class="fssp-pop"><table style="font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет взыскания</th></tr>'
+                $acBody += '<div class="fssp-pop"><table style="font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr>'
                 foreach ($ip in $rows) {
                     $acBody += '<tr><td>' + (ConvertTo-HtmlText $ip.Number) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
