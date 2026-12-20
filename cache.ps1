@@ -26,7 +26,7 @@ $script:CacheEnabled = $true
 # (например, как при смене колонки на «предмет исполнения»). При изменении
 # версии весь старый кэш становится недействительным - проверки ФССП проходят
 # заново, и старые (неверно разобранные) записи не показываются.
-$script:CacheSchemaVersion = 2
+$script:CacheSchemaVersion = 3
 
 function Get-CachePath {
     <# Путь к файлу кэша: рядом с программой. #>
@@ -215,9 +215,23 @@ function Get-FsspFromCache {
         }
     }
 
+    # Критичность результата из кэша. Розыск критичен всегда. Для долгов
+    # критичность пересчитываем по сохранённой таблице производств (кредит/
+    # арест/имущество), чтобы новый скоринг из кэша работал так же, как при
+    # живой проверке. Если таблицы нет - считаем некритичным (безопасно: не
+    # завышаем).
+    $crit = ($status -eq 'found' -and $Source -eq 'fssp_wanted')
+    if ($status -eq 'found' -and $Source -eq 'fssp_debts') {
+        $critTbl = $null
+        if ($extra.ContainsKey('Table') -and $extra['Table'] -ne $null) { $critTbl = $extra['Table'] }
+        if (Get-Command Test-FsspDebtsCritical -ErrorAction SilentlyContinue) {
+            $crit = (Test-FsspDebtsCritical -Table $critTbl)
+        }
+    }
+
     return (New-SourceResult -Source $Source -Status $status `
         -Detail ($detail + ' (из кэша, сохранено ' + $savedAt.ToString('dd.MM HH:mm') + ')') `
-        -Critical ([bool]($status -eq 'found' -and $Source -eq 'fssp_wanted')) `
+        -Critical $crit `
         -Link 'https://fssp.gov.ru/iss/ip' `
         -Extra $extra)
 }

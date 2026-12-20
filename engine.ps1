@@ -433,8 +433,17 @@ function Get-RiskScore {
         if ($r.Status -eq 'found') {
             $found += $r
             if ($r.Critical) { $critical += $r }
-            if ($script:Weights.ContainsKey($r.Source)) { $score += $script:Weights[$r.Source] }
-            else { $score += 1 }
+            # Вес находки зависит от серьёзности, а не только от источника:
+            # - ФССП-долги: критичные (кредит/арест/имущество) - 3 балла,
+            #   некритичные (штрафы, мелкие взыскания) - 1 балл.
+            # - Арбитраж: значимые (ответчик по банкротству/банкам/коллекторам)
+            #   уже отмечены Critical и дают ВЫСОКИЙ сразу; незначимые дела
+            #   баллов не дают (0) - их трактует человек при ручной перепроверке.
+            $w = 1
+            if ($script:Weights.ContainsKey($r.Source)) { $w = $script:Weights[$r.Source] }
+            if ($r.Source -eq 'fssp_debts' -and -not $r.Critical) { $w = [Math]::Min($w, 1) }
+            if ($r.Source -eq 'arbitration' -and -not $r.Critical) { $w = 0 }
+            $score += $w
         }
         if ($r.Status -eq 'manual') { $manualCount++ }
         if ($r.Status -eq 'error') { $errorCount++ }

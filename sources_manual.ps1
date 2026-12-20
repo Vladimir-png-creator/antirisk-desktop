@@ -246,7 +246,8 @@ function Test-ArbitrApiAssist {
         # Строка таблицы (только за 3 года)
         $roleTxt = switch ($role) { 'respondent' { 'Ответчик' } 'plaintiff' { 'Истец' } 'third' { 'Третье лицо' } 'other' { 'Другое' } default { '—' } }
         $caseTypeTxt = switch ($caseType) { 'Б' { 'Банкротство' } 'А' { 'Адм.' } 'Г' { 'Гражд.' } default { $caseType } }
-        [void]$shownRows.Add([pscustomobject]@{ Number = $caseNum; Court = $court; Type = $caseTypeTxt; Role = $roleTxt; Start = $startDate })
+        $caseIdV = ''; if ($c.PSObject.Properties.Name -contains 'CaseId') { $caseIdV = [string]$c.CaseId }
+        [void]$shownRows.Add([pscustomobject]@{ CaseId = $caseIdV; Number = $caseNum; Court = $court; Type = $caseTypeTxt; Role = $roleTxt; Start = $startDate; Sum = 0; Status = '' })
     }
 
     $out.Ok = $true
@@ -259,6 +260,23 @@ function Test-ArbitrApiAssist {
 
     $out.Found = $true
     $out.Table = @{ Items = @($shownRows) }
+    # Дозаполняем строки таблицы деталями (статус дела и сумма исковых требований),
+    # чтобы пользователь сразу видел серьёзность разбирательства. Детали тянем
+    # по каждому делу из таблицы (с кэшем повторов), ограничением сверху, чтобы
+    # не выжечь лимит api-assist на проверке с большим числом дел.
+    $arbDetailLimit = 12
+    $arbDetailDone = 0
+    for ($ai = 0; $ai -lt @($shownRows).Count -and $arbDetailDone -lt $arbDetailLimit; $ai++) {
+        $row = @($shownRows)[$ai]
+        $cid = ''; if ($row -ne $null -and $row.PSObject.Properties.Name -contains 'CaseId') { $cid = [string]$row.CaseId }
+        if ([string]::IsNullOrEmpty($cid)) { continue }
+        $info = Get-ArbitrCaseInfo -Key $Key -CaseId $cid
+        if ($info -ne $null) {
+            if ($row.PSObject.Properties.Name -contains 'Status') { $row.Status = [string]$info.State }
+            if ($row.PSObject.Properties.Name -contains 'Sum') { $row.Sum = $info.Sum }
+            $arbDetailDone++
+        }
+    }
     $out.Summary = 'Автопроверка арбитража: ответчик за 3 года — ' + $cntResp3 + ', истец — ' + $cntPl3 + ', другое — ' + $cntOther3
 
     # Уровень риска
@@ -329,7 +347,17 @@ function Get-ArbitrCaseDetails {
                 if ($ci -ne $null -and $ci.PSObject.Properties.Name -contains 'InstanceEvents') {
                     foreach ($ev in @($ci.InstanceEvents)) {
                         if ($ev -ne $null -and $ev.PSObject.Properties.Name -contains 'ClaimSum') {
-                            $v = 0; if ([int]::TryParse([string]$ev.ClaimSum, [ref]$v)) { if ($v -gt $sum) { $sum = $v } }
+                            $v = 0.0
+                            $cs = ([string]$ev.ClaimSum).Trim()
+                            if (-not [string]::IsNullOrEmpty($cs)) {
+                                # Сумма приходит строкой вида «140680.88»; дробную часть
+                                # парсим числом, а не целым (иначе сумма теряется).
+                                $csN = [System.Text.RegularExpressions.Regex]::Replace($cs, '\s', '')
+                                if ([double]::TryParse($csN, [System.Globalization.NumberStyles]::Any,
+                                        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+                                    if ($v -gt $sum) { $sum = $v }
+                                }
+                            }
                         }
                     }
                 }
@@ -340,6 +368,60 @@ function Get-ArbitrCaseDetails {
         if ($sum -gt 0) { $s += ', сумма исковых требований: ' + $sum + ' руб.' }
         return $s
     } catch { return $null }
+}
+
+function Get-ArbitrCaseInfo {
+    <# Тянет детали дела по ID для таблицы «Подробно»: статус и сумму исковых
+       требований. Возвращает объект { State, Sum } (поля могут быть пустыми).
+       Используется для каждой строки таблицы арбитражных дел, чтобы пользователь
+       сразу видел серьёзность разбирательства (статус + сумма), не заходя на сайт АС. #>
+    param([string]$Key, [string]$CaseId)
+    if ([string]::IsNullOrEmpty($CaseId)) { return [pscustomobject]@{ State = ''; Sum = 0 } }
+
+    # Небольшой кэш вызовов внутри проверки: одинаковые дела не переспрашиваем.
+    if ($null -ne $script:ArbitrCaseInfoCache -and $script:ArbitrCaseInfoCache.ContainsKey($CaseId)) {
+        return $script:ArbitrCaseInfoCache[$CaseId]
+    }
+
+    Wait-Polite
+    $url = 'https://service.api-assist.com/parser/arbitr_api/details_by_id?key=' + [System.Uri]::EscapeDataString($Key) + '&CaseId=' + [System.Uri]::EscapeDataString($CaseId)
+    $info = [pscustomobject]@{ State = ''; Sum = 0 }
+
+    try {
+        $resp = Invoke-HttpGet -Url $url -TimeoutSec 20 -Headers @{ 'Accept' = 'application/json' }
+        if ($resp -ne $null -and $resp.Ok) {
+            $d = ConvertFrom-Json -InputObject $resp.Text -ErrorAction Stop
+            if (($d.PSObject.Properties.Name -contains 'Success') -and [int]$d.Success -eq 1 -and
+                ($d.PSObject.Properties.Name -contains 'Cases') -and @($d.Cases).Count -gt 0) {
+                $c = @($d.Cases)[0]
+                if ($c.PSObject.Properties.Name -contains 'State') { $info.State = [string]$c.State }
+                if ($c.PSObject.Properties.Name -contains 'CaseInstances') {
+                    foreach ($ci in @($c.CaseInstances)) {
+                        if ($ci -ne $null -and $ci.PSObject.Properties.Name -contains 'InstanceEvents') {
+                            foreach ($ev in @($ci.InstanceEvents)) {
+                                if ($ev -ne $null -and $ev.PSObject.Properties.Name -contains 'ClaimSum') {
+                                    $v = 0.0
+                                    $cs = ([string]$ev.ClaimSum).Trim()
+                                    if (-not [string]::IsNullOrEmpty($cs)) {
+                                        $csN = [System.Text.RegularExpressions.Regex]::Replace($cs, '\s', '')
+                                        if ([double]::TryParse($csN, [System.Globalization.NumberStyles]::Any,
+                                                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+                                            if ($v -gt $info.Sum) { $info.Sum = $v }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch { }
+
+    # Кэшируем.
+    if ($null -eq $script:ArbitrCaseInfoCache) { $script:ArbitrCaseInfoCache = @{} }
+    $script:ArbitrCaseInfoCache[$CaseId] = $info
+    return $info
 }
 
 # ---------------------------------------------------------------- ЧЕКО-резерв реестров

@@ -357,14 +357,24 @@ function New-HtmlReport {
                     if (-not [string]::IsNullOrEmpty($arbSummary)) {
                         [void]$sb.AppendLine('        <div style="margin-top:4px;font-size:12px;color:#5A6E85">' + (ConvertTo-HtmlSafe $arbSummary) + '</div>')
                     }
-                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th></tr>')
+                    [void]$sb.AppendLine('        <table style="margin-top:6px;font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th><th>Сумма иска</th><th>Статус</th></tr>')
                     foreach ($ar in $arbRows) {
+                        $arbSumTxt = ''
+                        if ($ar -ne $null -and $ar.PSObject.Properties.Name -contains 'Sum' -and [double]$ar.Sum -gt 0) {
+                            try { $arbSumTxt = ([double]$ar.Sum).ToString('N0', [Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽' } catch { $arbSumTxt = [string]$ar.Sum }
+                        }
+                        if ([string]::IsNullOrEmpty($arbSumTxt)) { $arbSumTxt = '—' }
+                        $arbStatusTxt = ''
+                        if ($ar -ne $null -and $ar.PSObject.Properties.Name -contains 'Status') { $arbStatusTxt = [string]$ar.Status }
+                        if ([string]::IsNullOrEmpty($arbStatusTxt)) { $arbStatusTxt = '—' }
                         [void]$sb.AppendLine('            <tr>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Number) + '</td>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Court) + '</td>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Type) + '</td>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Role) + '</td>')
                         [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $ar.Start) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $arbSumTxt) + '</td>')
+                        [void]$sb.AppendLine('              <td>' + (ConvertTo-HtmlSafe $arbStatusTxt) + '</td>')
                         [void]$sb.AppendLine('            </tr>')
                     }
                     [void]$sb.AppendLine('        </table>')

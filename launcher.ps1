@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.6.1'
+$ScriptVersion = '3.7.0'
 
 # ---------------------------------------------------------------- модули
 
@@ -1170,13 +1170,23 @@ function Get-ResultPage {
                 $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
                 $acBody += '<div class="fssp-pop">'
                 if (-not [string]::IsNullOrEmpty($arbSummary)) { $acBody += '<div style="font-size:12px;margin-bottom:6px">' + (ConvertTo-HtmlText $arbSummary) + '</div>' }
-                $acBody += '<table style="font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th></tr>'
+                $acBody += '<table style="font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th><th>Сумма иска</th><th>Статус</th></tr>'
                 foreach ($ar in $arbRows) {
+                    $arbSumTxt = ''
+                    if ($ar -ne $null -and $ar.PSObject.Properties.Name -contains 'Sum' -and [double]$ar.Sum -gt 0) {
+                        try { $arbSumTxt = ([double]$ar.Sum).ToString('N0', [Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽' } catch { $arbSumTxt = [string]$ar.Sum }
+                    }
+                    if ([string]::IsNullOrEmpty($arbSumTxt)) { $arbSumTxt = '—' }
+                    $arbStatusTxt = ''
+                    if ($ar -ne $null -and $ar.PSObject.Properties.Name -contains 'Status') { $arbStatusTxt = [string]$ar.Status }
+                    if ([string]::IsNullOrEmpty($arbStatusTxt)) { $arbStatusTxt = '—' }
                     $acBody += '<tr><td>' + (ConvertTo-HtmlText $ar.Number) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ar.Court) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ar.Type) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ar.Role) + '</td>' +
-                               '<td>' + (ConvertTo-HtmlText $ar.Start) + '</td></tr>'
+                               '<td>' + (ConvertTo-HtmlText $ar.Start) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $arbSumTxt) + '</td>' +
+                               '<td>' + (ConvertTo-HtmlText $arbStatusTxt) + '</td></tr>'
                 }
                 $acBody += '</table></div></div>'
             }
