@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.7.2'
+$ScriptVersion = '3.7.3'
 
 # ---------------------------------------------------------------- модули
 
@@ -438,10 +438,7 @@ body{margin:0;background-color:var(--bg);
 
 /* ---------- блок поиска (карточка до 600px) ---------- */
 .search-block{max-width:600px;margin:0 auto 40px;padding:24px;background:var(--card);border-radius:var(--radius);box-shadow:0 4px 12px rgba(0,0,0,.08);border:1px solid #E6EBF1}
-.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px}
 .section-title{font-size:18px;font-weight:700;color:var(--brand-dark);margin:0}
-.section-title-top{display:flex;align-items:center;gap:12px}
-.hist-top-btn{margin:0;white-space:nowrap}
 .section-hint{font-size:13px;color:var(--muted);margin:0 0 22px}
 .tabs{display:flex;gap:8px;margin-bottom:24px}
 .tab{flex:1;padding:11px 12px;border-radius:8px;border:1px solid transparent;background:#F5F7FA;color:var(--brand-accent);font-size:14px;font-family:inherit;cursor:pointer;transition:.16s;font-weight:600}
@@ -460,24 +457,21 @@ body{margin:0;background-color:var(--bg);
 .btn-primary:disabled{background:#7d93af;cursor:default}
 .disclaimer{margin-top:24px;font-size:12px;color:#666666;line-height:1.5}
 .disclaimer p{margin:4px 0}
-.update-float{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:14px}
-.update-btn{background:#EAF3F9;color:var(--brand-dark);border:1px solid #C2DBEF;padding:8px 14px;font-size:12px;font-weight:700;letter-spacing:.03em;border-radius:8px;cursor:pointer;font-family:inherit;transition:.15s}
-.update-btn:hover{background:#D8E9F7}
+.update-btn{background:#2F4360;color:#fff;border:1px solid rgba(255,255,255,.28);padding:10px 18px;font-size:13px;font-weight:700;letter-spacing:.04em;border-radius:10px;cursor:pointer;font-family:inherit;transition:.15s;white-space:nowrap;text-transform:uppercase}
+.update-btn:hover{background:#3A5478;border-color:rgba(255,255,255,.45)}
 .update-btn:disabled{opacity:.6;cursor:default}
-.update-btn.shutdown-btn{background:#FDECEC;color:#8E1F1F;border-color:#F5C6C6;margin-top:8px}
-.update-btn.shutdown-btn:hover{background:#F9DADA}
-.update-btn.history-btn{background:#EAF3F9;color:var(--brand-dark);border:1px solid #C2DBEF;margin-top:8px}
-.update-btn.history-btn:hover{background:#D8E9F7}
-.update-float-left{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
-.update-msg{font-size:12px;color:var(--muted);text-align:right;min-height:16px}
-.update-msg.ok{color:var(--ok)} .update-msg.warn{color:#C77700} .update-msg.err{color:var(--bad)}
-.update-confirm{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
-.update-confirm .update-btn{padding:6px 12px}
-.update-confirm .update-btn.up-yes{background:#0b6cb8;color:#fff;border-color:#0b6cb8}
-.update-confirm .update-btn.up-yes:hover{background:#095a9a;border-color:#095a9a}
-.bottom-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-top:20px;flex-wrap:wrap}
-.bottom-bar .update-btn{margin-top:0;align-self:center}
-.bottom-bar .shutdown-btn{margin-top:0}
+.update-btn.shutdown-btn{background:#7A3131;border-color:#B46868}
+.update-btn.shutdown-btn:hover{background:#8E3A3A}
+.update-btn.up-yes{background:#1E6EA8;border-color:#2E86DE}
+.update-btn.up-yes:hover{background:#26649A}
+.actions-bar{max-width:600px;margin:0 auto 30px;display:flex;flex-direction:column;gap:10px}
+.actions-bar .update-msg{color:rgba(255,255,255,.78);text-align:center;min-height:16px;font-size:13px}
+.actions-bar .update-msg.warn{color:#FFD24A}
+.actions-bar .update-msg.ok{color:#7FE08F}
+.actions-bar .update-msg.err{color:#FF9B9B}
+.actions-bar .update-confirm{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
+.actions-bar .update-confirm .update-btn{padding:6px 14px;font-size:12px}
+.actions-bar .action-row{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
 
 /* ---------- страница результата ---------- */
 .alert{border-radius:var(--radius);padding:14px 16px;font-size:14px;margin-bottom:18px;line-height:1.5}
@@ -675,10 +669,7 @@ function Get-FormPage {
     $body = @'
 {{ERR}}
 <section class="search-block">
-  <div class="section-head">
-    <h2 class="section-title">Кого проверяем</h2>
-    <button type="button" class="update-btn hist-top-btn" id="historyBtn">ИСТОРИЯ ПОИСКА</button>
-  </div>
+  <h2 class="section-title">Кого проверяем</h2>
   <p class="section-hint">Выберите режим — поля переключатся сами. Чем больше данных, тем точнее проверка.</p>
 
   <div class="tabs" id="tabs">
@@ -710,19 +701,20 @@ function Get-FormPage {
       <p>Часть реестров закрыта капчей — по ним форма покажет отдельные блоки «требуется ручная проверка» со ссылками.</p>
     </div>
 
-    <div class="bottom-bar">
-      <div class="update-float-left">
-        <span class="update-msg" id="updateMsg"></span>
-        <span class="update-confirm" id="updateConfirm" style="display:none">
-          <button type="button" class="update-btn up-yes" id="updateGo">Скачать сейчас</button>
-          <button type="button" class="update-btn" id="updateLater">Позже</button>
-        </span>
-        <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
-      </div>
-      <button type="button" class="update-btn shutdown-btn" id="shutdownBtn">ЗАВЕРШИТЬ РАБОТУ</button>
-    </div>
   </form>
 </section>
+<div class="actions-bar">
+  <span class="update-msg" id="updateMsg"></span>
+  <span class="update-confirm" id="updateConfirm" style="display:none">
+    <button type="button" class="update-btn up-yes" id="updateGo">Скачать сейчас</button>
+    <button type="button" class="update-btn" id="updateLater">Позже</button>
+  </span>
+  <div class="action-row">
+    <button type="button" class="update-btn" id="historyBtn">ИСТОРИЯ ПОИСКА</button>
+    <button type="button" class="update-btn" id="updateBtn">ПРОВЕРКА ОБНОВЛЕНИЙ</button>
+    <button type="button" class="update-btn shutdown-btn" id="shutdownBtn">ЗАВЕРШИТЬ РАБОТУ</button>
+  </div>
+</div>
 '@
 
     $body = $body.Replace('{{ERR}}', $err)
@@ -2323,4 +2315,3 @@ if ($listener -ne $null) { try { $listener.Stop() } catch { } }
 Write-Host ''
 Write-Host '   Форма закрыта.' -ForegroundColor DarkGray
 exit 0
-
