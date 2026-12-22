@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.7.0'
+$ScriptVersion = '3.7.2'
 
 # ---------------------------------------------------------------- модули
 
@@ -586,9 +586,19 @@ tbody tr:last-child td{border-bottom:none}
 .risk-meta{font-size:14px;color:var(--ink);font-weight:600;margin-top:10px;line-height:1.5}
 .autocheck{display:flex;flex-direction:column}
 .ac-row{display:flex;align-items:flex-start;gap:14px;padding:12px 4px;border-bottom:1px solid #EFF3F7;position:relative}
-.fssp-pop-wrap{display:inline-block}
-.fssp-pop{position:absolute;left:0;top:100%;z-index:80;display:none;width:100%;background:var(--card);border:1px solid #D4E0EB;border-radius:12px;box-shadow:0 16px 38px -12px rgba(6,28,48,.35);padding:14px 16px;box-sizing:border-box}
-.fssp-pop-wrap.open .fssp-pop{display:block}
+.arb-details{margin-top:8px;font-size:12.5px}
+.arb-details summary{cursor:pointer;list-style:none;color:#0F3460;font-weight:700;font-size:12.5px;letter-spacing:.2px;user-select:none}
+.arb-details summary::-webkit-details-marker{display:none}
+.arb-details summary::before{content:"▸ ";color:#0F3460}
+.arb-details[open] summary::before{content:"▾ "}
+.arb-details .dlist{margin-top:8px;border:1px solid #D4E0EB;border-radius:8px;padding:6px 12px;background:#FAFCFE}
+.arb-details .dtable{overflow-x:auto}
+.arb-details table.dt{width:100%;border-collapse:collapse;font-size:11.5px;min-width:560px}
+.arb-details .dt th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:#5A6E85;font-weight:700;padding:5px 8px;border-bottom:1px solid #E1E8F0}
+.arb-details .dt td{padding:6px 8px;border-bottom:1px solid #E1E8F0;color:#1F2A38;vertical-align:top;word-break:break-word}
+.arb-details .dt tr:last-child td{border-bottom:0}
+.arb-details .dt td:last-child,.arb-details .dt th:last-child{white-space:nowrap}
+.arb-details .dt td:first-child,.arb-details .dt td:nth-child(2){white-space:nowrap}
 .ac-row:last-child{border-bottom:none}
 .ac-name{flex:none;width:36%;font-weight:700;color:var(--brand-dark);font-size:14px}
 .ac-body{flex:1;min-width:0;font-size:14px;color:var(--ink)}
@@ -1149,15 +1159,15 @@ function Get-ResultPage {
             $fsspTable = $r.Extra['Table']
             $rows = @($fsspTable.Items)
             if ($rows.Count -gt 0) {
-                $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
-                $acBody += '<div class="fssp-pop"><table style="font-size:12px"><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr>'
+                $acBody += '<details class="arb-details"><summary>Подробно</summary>'
+                $acBody += '<thead><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr></thead><tbody>'
                 foreach ($ip in $rows) {
                     $acBody += '<tr><td>' + (ConvertTo-HtmlText $ip.Number) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ip.Ending) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $ip.Type) + '</td></tr>'
                 }
-                $acBody += '</table></div></div>'
+                $acBody += '</tbody></table></div></details>'
             }
         }
         # Автопроверка арбитража: таблица дел под кнопкой «Подробно» + сводка
@@ -1167,10 +1177,10 @@ function Get-ResultPage {
             $arbSummary = ''
             if ($r.Extra.ContainsKey('Summary')) { $arbSummary = [string]$r.Extra['Summary'] }
             if ($arbRows.Count -gt 0) {
-                $acBody += '<div class="fssp-pop-wrap"><button type="button" class="fssp-tog" style="cursor:pointer;display:inline-block;margin-top:4px;background:linear-gradient(135deg,#0F3460,#1560A0);color:#fff;font-size:12px;font-weight:700;padding:6px 14px;border-radius:20px;letter-spacing:.02em;border:0;font-family:inherit">Подробно</button>'
-                $acBody += '<div class="fssp-pop">'
+                $acBody += '<details class="arb-details"><summary>Подробно</summary>'
+                $acBody += '<div class="dlist dtable">'
                 if (-not [string]::IsNullOrEmpty($arbSummary)) { $acBody += '<div style="font-size:12px;margin-bottom:6px">' + (ConvertTo-HtmlText $arbSummary) + '</div>' }
-                $acBody += '<table style="font-size:12px"><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th><th>Сумма иска</th><th>Статус</th></tr>'
+                $acBody += '<table class="dt"><thead><tr><th>№ дела</th><th>Суд</th><th>Тип</th><th>Роль</th><th>Дата</th><th>Сумма иска</th><th>Статус</th></tr></thead><tbody>'
                 foreach ($ar in $arbRows) {
                     $arbSumTxt = ''
                     if ($ar -ne $null -and $ar.PSObject.Properties.Name -contains 'Sum' -and [double]$ar.Sum -gt 0) {
@@ -1188,7 +1198,7 @@ function Get-ResultPage {
                                '<td>' + (ConvertTo-HtmlText $arbSumTxt) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText $arbStatusTxt) + '</td></tr>'
                 }
-                $acBody += '</table></div></div>'
+                $acBody += '</tbody></table></div></details>'
             }
         }
         $main += '<div class="ac-row"><div class="ac-name">' + (ConvertTo-HtmlText (Get-SourceLabel $r.Source)) + '</div><div class="ac-body">' + $acBody + '</div></div>'
@@ -1362,12 +1372,6 @@ function Get-ResultPage {
 
     $js = @'
 (function(){
-  document.querySelectorAll('.fssp-tog').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      var wrap = btn.closest('.fssp-pop-wrap');
-      if (wrap) { wrap.classList.toggle('open'); }
-    });
-  });
   // Плавающая панель капч: всегда открыта при загрузке страницы с капчей,
   // сворачивается кнопкой в заголовке, чтобы посмотреть отчёт.
   var dock = document.getElementById('capdock');
