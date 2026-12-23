@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.7.3'
+$ScriptVersion = '3.7.4'
 
 # ---------------------------------------------------------------- модули
 
@@ -1152,7 +1152,8 @@ function Get-ResultPage {
             $rows = @($fsspTable.Items)
             if ($rows.Count -gt 0) {
                 $acBody += '<details class="arb-details"><summary>Подробно</summary>'
-                $acBody += '<thead><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr></thead><tbody>'
+                $acBody += '<div class="dlist dtable">'
+                $acBody += '<table class="dt"><thead><tr><th>№ ИП</th><th>Сумма</th><th>Основание окончания</th><th>Предмет исполнения</th></tr></thead><tbody>'
                 foreach ($ip in $rows) {
                     $acBody += '<tr><td>' + (ConvertTo-HtmlText $ip.Number) + '</td>' +
                                '<td>' + (ConvertTo-HtmlText (Format-FsspMoney $ip.Sum)) + '</td>' +
