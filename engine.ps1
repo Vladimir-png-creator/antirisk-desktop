@@ -7,6 +7,17 @@
 # Источники, любая находка в которых сразу даёт ВЫСОКИЙ.
 $script:CriticalSources = @('rosfinmonitoring', 'foreign_agent', 'fssp_wanted')
 
+# Отключённые источники (заглушка). Код источников остаётся на месте, чтобы к ним
+# можно было вернуться: чтобы включить снова - уберите ключ из списка.
+# fssp_wanted (ФССП - розыск): поиск идёт только по ФИО, много однофамильцев -
+# результат не выводим в отчёт и не учитываем в оценке риска.
+$script:DisabledSources = @('fssp_wanted')
+
+function Test-SourceDisabled {
+    param([string]$Key)
+    return ($script:DisabledSources -contains $Key)
+}
+
 # Баллы за обычные находки.
 # ВАЖНО: сюда попадают только источники, которые МОГУТ вернуть статус 'found'.
 # Арбитраж и суды общей юрисдикции всегда уходят в ручную проверку (status 'manual'),
@@ -307,7 +318,9 @@ function Invoke-AllSources {
         if ($script:CacheEnabled -and -not [string]::IsNullOrEmpty($cacheKey)) {
             $fsspCache = Read-FsspCache -Root $script:CacheRoot
             $fromCacheDebts = Get-FsspFromCache -Cache $fsspCache -Key $cacheKey -Source 'fssp_debts'
-            $fromCacheWanted = Get-FsspFromCache -Cache $fsspCache -Key $cacheKey -Source 'fssp_wanted'
+            if (-not (Test-SourceDisabled 'fssp_wanted')) {
+                $fromCacheWanted = Get-FsspFromCache -Cache $fsspCache -Key $cacheKey -Source 'fssp_wanted'
+            }
         }
 
         # --- Долги
@@ -353,7 +366,8 @@ function Invoke-AllSources {
         # чтобы он не оставался «не найдено» при факте банкротства в ФССП.
         $auto = Set-FsspBankruptcyMarker -Results $auto
 
-        # --- Розыск
+        # --- Розыск (заглушка: источник отключён, см. $script:DisabledSources)
+        if (-not (Test-SourceDisabled 'fssp_wanted')) {
         if ($fromCacheWanted -ne $null) {
             [void]$auto.Add($fromCacheWanted)
         } else {
@@ -387,6 +401,7 @@ function Invoke-AllSources {
                 }
             }
         }
+        }
 
         # Сохраняем кэш один раз после обоих запросов
         if ($script:CacheEnabled -and -not [string]::IsNullOrEmpty($cacheKey) -and $fsspCache -ne $null) {
@@ -396,7 +411,9 @@ function Invoke-AllSources {
         $reason = 'ФССП проверяет физлицо только с датой рождения'
         if ([string]::IsNullOrEmpty($full)) { $reason = 'Нет ФИО для проверки' }
         [void]$auto.Add((New-ManualResult -Key 'fssp_debts' -Person $Person -Reason $reason))
-        [void]$auto.Add((New-ManualResult -Key 'fssp_wanted' -Person $Person -Reason $reason))
+        if (-not (Test-SourceDisabled 'fssp_wanted')) {
+            [void]$auto.Add((New-ManualResult -Key 'fssp_wanted' -Person $Person -Reason $reason))
+        }
     }
 
     # --- Ручные источники: сюда попадают все, что нельзя проверить программно,
@@ -430,6 +447,7 @@ function Get-RiskScore {
     $checkedCount = 0
 
     foreach ($r in $Results) {
+        if (Test-SourceDisabled $r.Source) { continue }
         if ($r.Status -eq 'found') {
             $found += $r
             if ($r.Critical) { $critical += $r }
@@ -518,7 +536,7 @@ function New-CheckSummary {
         }
     }
 
-    $unchecked = @($Results | Where-Object { $_.Status -eq 'manual' -or $_.Status -eq 'error' })
+    $unchecked = @($Results | Where-Object { ($_.Status -eq 'manual' -or $_.Status -eq 'error') -and -not (Test-SourceDisabled $_.Source) })
     if ($unchecked.Count -gt 0) {
         [void]$lines.Add('Осталось проверить вручную: ' + $unchecked.Count)
         foreach ($u in $unchecked) {

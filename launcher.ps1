@@ -46,7 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '3.7.4'
+$ScriptVersion = '3.7.5'
 
 # ---------------------------------------------------------------- модули
 
@@ -1114,7 +1114,7 @@ function Get-ResultPage {
 
     # --- основная область: список проверок + справа панель результата и «Кого проверяли»
     $main = '<div class="card"><h2>Автоматические проверки</h2><div class="autocheck">'
-    $auto = @($Result.Results | Where-Object { $_.Status -ne 'manual' })
+    $auto = @($Result.Results | Where-Object { $_.Status -ne 'manual' -and -not (Test-SourceDisabled $_.Source) })
     foreach ($r in $auto) {
         $state = 'ok'
         $icon = 'не найдено'
@@ -1274,7 +1274,7 @@ function Get-ResultPage {
     }
 
     # --- капчи (плавающая панель внизу, повторно открывается после перезагрузки)
-    $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' })
+    $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) })
     if ($captchas.Count -gt 0) {
         $cap = '<div class="capdock" id="capdock">' +
                '<div class="capdock-head"><span class="capdock-title">Нужно ввести капчу</span>' +
@@ -1299,7 +1299,7 @@ function Get-ResultPage {
     }
 
     # --- ручные блоки
-    $manual = @($Result.Results | Where-Object { $_.Status -eq 'manual' })
+    $manual = @($Result.Results | Where-Object { $_.Status -eq 'manual' -and -not (Test-SourceDisabled $_.Source) })
     if ($manual.Count -gt 0) {
         $m = '<div class="card"><h2>Требуется ручная проверка</h2>' +
              '<p class="hint">Эти источники закрыты капчей или защитой от роботов. Откройте ссылку, вставьте данные и проверьте результат. Категория риска определяется пользователем самостоятельно после проверки.</p>'
@@ -1359,7 +1359,7 @@ function Get-ResultPage {
     [void]$parts.Add($acts)
 
     # отступ внизу, чтобы плавающая панель капч не перекрывала кнопки
-    if (@($Result.Results | Where-Object { $_.Status -eq 'captcha' }).Count -gt 0) {
+    if (@($Result.Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) }).Count -gt 0) {
         [void]$parts.Add('<div class="capdock-spacer"></div>')
     }
 
@@ -1708,7 +1708,7 @@ function Recompute-RunState {
         Results     = $st.Results
         Risk        = $risk
         Summary     = $summary
-        NeedCaptcha = @($st.Results | Where-Object { $_.Status -eq 'captcha' })
+        NeedCaptcha = @($st.Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) })
     }
 }
 
@@ -2157,7 +2157,7 @@ while ($true) {
                     # Остались ещё капчи?
                     $left = 0
                     if (-not [string]::IsNullOrEmpty($runId) -and $script:Runs.ContainsKey($runId)) {
-                        $left = @($script:Runs[$runId].Results | Where-Object { $_.Status -eq 'captcha' }).Count
+                        $left = @($script:Runs[$runId].Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) }).Count
                     }
 
                     $msg = $res.Detail

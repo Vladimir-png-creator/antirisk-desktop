@@ -198,7 +198,7 @@ if ($Json) {
             warns     = @($result.Requisites.WarnChecks)
             checks    = @($result.Requisites.Checks)
         }
-        results     = @($result.Results | ForEach-Object {
+        results     = @($result.Results | Where-Object { -not (Test-SourceDisabled $_.Source) } | ForEach-Object {
             [pscustomobject]@{
                 source   = $_.Source
                 label    = (Get-SourceLabel $_.Source)
@@ -226,7 +226,7 @@ if ($result.Risk.Risk -eq 'ВЫСОКИЙ') { $riskColor = 'Red' }
 
 Write-Host '  АВТОМАТИЧЕСКИЕ ПРОВЕРКИ' -ForegroundColor White
 Write-Host '  ------------------------------------------------------------' -ForegroundColor DarkGray
-foreach ($r in ($result.Results | Where-Object { $_.Status -ne 'manual' })) {
+foreach ($r in ($result.Results | Where-Object { $_.Status -ne 'manual' -and -not (Test-SourceDisabled $_.Source) })) {
     $label = Get-SourceLabel $r.Source
     $mark = '  '
     $color = 'Gray'
@@ -243,7 +243,7 @@ foreach ($r in ($result.Results | Where-Object { $_.Status -ne 'manual' })) {
 }
 
 # Капчи: показываем код в консоли нельзя, но говорим что делать
-$captchas = @($result.Results | Where-Object { $_.Status -eq 'captcha' })
+$captchas = @($result.Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) })
 if ($captchas.Count -gt 0 -and -not $Json) {
     Write-Host ''
     Write-Host '  КАПЧА' -ForegroundColor Cyan
@@ -254,7 +254,7 @@ if ($captchas.Count -gt 0 -and -not $Json) {
 }
 
 # Ручные проверки
-$manual = @($result.Results | Where-Object { $_.Status -eq 'manual' })
+$manual = @($result.Results | Where-Object { $_.Status -eq 'manual' -and -not (Test-SourceDisabled $_.Source) })
 if ($manual.Count -gt 0) {
     Write-Host ''
     Write-Host '  ТРЕБУЕТСЯ РУЧНАЯ ПРОВЕРКА' -ForegroundColor Yellow
@@ -282,8 +282,8 @@ Write-Host ('  ИТОГ: риск ' + $result.Risk.Risk + ' · ' + $result.Risk.
 foreach ($reason in $result.Risk.Reasons) {
     Write-Host ('    ' + $reason) -ForegroundColor DarkGray
 }
-if ($manual.Count -gt 0 -or @($result.Results | Where-Object { $_.Status -eq 'error' }).Count -gt 0) {
-    Write-Host ('  Не проверено автоматически: ' + ($manual.Count + @($result.Results | Where-Object { $_.Status -eq 'error' }).Count) + ' источников') -ForegroundColor DarkGray
+if ($manual.Count -gt 0 -or @($result.Results | Where-Object { $_.Status -eq 'error' -and -not (Test-SourceDisabled $_.Source) }).Count -gt 0) {
+    Write-Host ('  Не проверено автоматически: ' + ($manual.Count + @($result.Results | Where-Object { $_.Status -eq 'error' -and -not (Test-SourceDisabled $_.Source) }).Count) + ' источников') -ForegroundColor DarkGray
     Write-Host '  Эти источники не считаются «чистыми» - см. блоки выше.' -ForegroundColor DarkGray
 }
 Write-Host '  ============================================================' -ForegroundColor DarkGray

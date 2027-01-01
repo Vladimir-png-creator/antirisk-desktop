@@ -273,7 +273,7 @@ function New-HtmlReport {
     }
 
     # --- капчи, если есть
-    $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' })
+    $captchas = @($Result.Results | Where-Object { $_.Status -eq 'captcha' -and -not (Test-SourceDisabled $_.Source) })
     if ($captchas.Count -gt 0) {
         [void]$sb.AppendLine('<div class="card">')
         [void]$sb.AppendLine('  <h2>Проверки, требующие капчи</h2>')
@@ -300,7 +300,7 @@ function New-HtmlReport {
     }
 
     # --- автоматические проверки
-    $autoResults = @($Result.Results | Where-Object { $_.Status -ne 'manual' })
+    $autoResults = @($Result.Results | Where-Object { $_.Status -ne 'manual' -and -not (Test-SourceDisabled $_.Source) })
     if ($autoResults.Count -gt 0) {
         [void]$sb.AppendLine('<div class="card">')
         [void]$sb.AppendLine('  <h2>Автоматические проверки</h2>')
@@ -388,7 +388,7 @@ function New-HtmlReport {
     }
 
     # --- ручные проверки: отдельные блоки
-    $manualResults = @($Result.Results | Where-Object { $_.Status -eq 'manual' })
+    $manualResults = @($Result.Results | Where-Object { $_.Status -eq 'manual' -and -not (Test-SourceDisabled $_.Source) })
     if ($manualResults.Count -gt 0) {
         [void]$sb.AppendLine('<div class="card">')
         [void]$sb.AppendLine('  <h2>Требуется ручная проверка</h2>')
